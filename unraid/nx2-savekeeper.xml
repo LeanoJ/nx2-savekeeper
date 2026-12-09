@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>nx2-savekeeper</Name>
+  <Repository>ghcr.io/leanoj/nx2-savekeeper:latest</Repository>
+  <Registry>https://github.com/LeanoJ/nx2-savekeeper/pkgs/container/nx2-savekeeper</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/LeanoJ/nx2-savekeeper/issues</Support>
+  <Project>https://github.com/LeanoJ/nx2-savekeeper</Project>
+  <ReadMe>https://github.com/LeanoJ/nx2-savekeeper#readme</ReadMe>
+  <Overview>Keeps versioned backups of the game saves nx2-flow stores on a Switch 2's SD card. Whenever the console can be reached (its FTP server or nx2-flow's Transfer screen), every save folder is backed up; a folder whose contents changed gets a new zipped version. Versions are kept for 30 days (configurable), and the newest few of each folder are always kept. It only reads from the console; restoring is a manual command.</Overview>
+  <Category>Backup: Tools:</Category>
+  <WebUI/>
+  <TemplateURL>https://raw.githubusercontent.com/LeanoJ/nx2-savekeeper/main/unraid/nx2-savekeeper.xml</TemplateURL>
+  <Icon/>
+  <ExtraParams/>
+  <PostArgs/>
+  <CPUset/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>nx2-flow on the console, with its FTP server or the Transfer screen switched on when a backup should happen. Give the console a fixed IP address in your router.</Requires>
+  <Config Name="Switch IP address" Target="SWITCH_HOST" Default="" Mode="" Description="The console's IP address on your network." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Backups" Target="/data" Default="/mnt/user/appdata/nx2-savekeeper" Mode="rw" Description="Where the backups, the database and status.json are kept. Put it on a share that is itself backed up if you can." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/nx2-savekeeper</Config>
+  <Config Name="Keep versions for (days)" Target="RETENTION_DAYS" Default="30" Mode="" Description="Versions older than this are removed (but see the next setting)." Type="Variable" Display="always" Required="false" Mask="false">30</Config>
+  <Config Name="Always keep (versions per save folder)" Target="KEEP_MIN_VERSIONS" Default="3" Mode="" Description="The newest this many versions of each save folder are kept however old they are." Type="Variable" Display="always" Required="false" Mask="false">3</Config>
+  <Config Name="Protocol" Target="PROTOCOL" Default="auto|ftp|ttx" Mode="" Description="auto tries the console's FTP server first, then nx2-flow's Transfer screen." Type="Variable" Display="always" Required="false" Mask="false">auto</Config>
+  <Config Name="Time zone" Target="TZ" Default="Europe/Berlin" Mode="" Description="For the names of the versions and the log." Type="Variable" Display="always" Required="false" Mask="false">Europe/Berlin</Config>
+  <Config Name="FTP port" Target="FTP_PORT" Default="6700" Mode="" Description="The console's FTP port." Type="Variable" Display="advanced" Required="false" Mask="false">6700</Config>
+  <Config Name="FTP user" Target="FTP_USER" Default="anonymous" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">anonymous</Config>
+  <Config Name="FTP password" Target="FTP_PASSWORD" Default="" Mode="" Description="Only if you set one on the console." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="Transfer screen port" Target="TTX_PORT" Default="28302" Mode="" Description="The port of nx2-flow's Transfer screen." Type="Variable" Display="advanced" Required="false" Mask="false">28302</Config>
+  <Config Name="Check every (seconds)" Target="POLL_SECONDS" Default="30" Mode="" Description="How often to look whether the console is reachable." Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>
+  <Config Name="Back up again every (minutes)" Target="RESYNC_MINUTES" Default="15" Mode="" Description="While the console stays reachable." Type="Variable" Display="advanced" Required="false" Mask="false">15</Config>
+  <Config Name="Donor saves" Target="INCLUDE_DONOR_SAVES" Default="true|false" Mode="" Description="Also back up /nx2/.donor-saves (copies of the host games' own saves)." Type="Variable" Display="advanced" Required="false" Mask="false">true</Config>
+  <Config Name="Extra folders" Target="EXTRA_PATHS" Default="" Mode="" Description="More folders on the SD card to back up, comma-separated, e.g. /switch/JKSV" Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User the files belong to (99 = nobody)." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group the files belong to (100 = users)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+</Container>

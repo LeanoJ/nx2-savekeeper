@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nx2-savekeeper"
+version = "0.1.0"
+description = "Versioned backups of the game saves nx2-flow keeps on a Switch 2's SD card, taken whenever the console is reachable over FTP or nx2-flow's Transfer screen."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyftpdlib>=2.0"]
+
+[project.scripts]
+savekeeper = "savekeeper.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

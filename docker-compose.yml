@@ -1,0 +1,27 @@
+# Settings come from a file named .env next to this one (copy .env.example), or from your shell.
+# Start: docker compose up -d      Logs: docker compose logs -f
+services:
+  nx2-savekeeper:
+    image: ghcr.io/leanoj/nx2-savekeeper:latest
+    # To build the image yourself instead: docker compose up -d --build
+    build: .
+    container_name: nx2-savekeeper
+    restart: unless-stopped
+    environment:
+      SWITCH_HOST: ${SWITCH_HOST:?set SWITCH_HOST to the console's IP address in .env}
+      PROTOCOL: ${PROTOCOL:-auto}
+      FTP_PORT: ${FTP_PORT:-6700}
+      FTP_USER: ${FTP_USER:-anonymous}
+      FTP_PASSWORD: ${FTP_PASSWORD:-}
+      TTX_PORT: ${TTX_PORT:-28302}
+      POLL_SECONDS: ${POLL_SECONDS:-30}
+      RESYNC_MINUTES: ${RESYNC_MINUTES:-15}
+      RETENTION_DAYS: ${RETENTION_DAYS:-30}
+      KEEP_MIN_VERSIONS: ${KEEP_MIN_VERSIONS:-3}
+      INCLUDE_DONOR_SAVES: ${INCLUDE_DONOR_SAVES:-true}
+      EXTRA_PATHS: ${EXTRA_PATHS:-}
+      TZ: ${TZ:-Etc/UTC}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+    volumes:
+      - ${DATA_PATH:-./data}:/data
