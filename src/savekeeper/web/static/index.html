@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>savekeeper</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="7" y="3" width="18" height="26" rx="3" class="shell"/><rect x="10" y="7" width="12" height="11" rx="1.5" class="label"/><rect x="11" y="22" width="10" height="3.5" rx="1" class="pins"/></svg>
+      <span>savekeeper</span>
+    </div>
+    <button class="console" id="console" type="button" title="Look for the console now">
+      <span class="dot" aria-hidden="true"></span><span id="console-text">Connecting…</span>
+    </button>
+    <label class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+      <input id="search" type="search" placeholder="Find a game" autocomplete="off">
+    </label>
+    <button class="btn primary" id="backup" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>
+      <span>Back up now</span>
+    </button>
+    <button class="icon-btn" id="open-info" type="button" title="Storage, retention and notifications" aria-label="Storage, retention and notifications">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.6v.2"/></svg>
+    </button>
+  </header>
+
+  <main>
+    <section id="alerts" class="alerts" aria-live="polite"></section>
+    <section id="shelf" class="shelf" aria-label="Games"></section>
+    <section id="hosts-wrap" class="more" hidden>
+      <h2>Host games <span class="hint">Copies nx2-flow made of the saves of the games it borrows to run others</span></h2>
+      <div id="hosts" class="shelf small"></div>
+    </section>
+    <section id="empty-wrap" class="more" hidden>
+      <h2>No saves yet <span class="hint">Save folders that are empty on the console</span></h2>
+      <div id="empty" class="chips"></div>
+    </section>
+    <section id="extras-wrap" class="more" hidden>
+      <h2>Other folders</h2>
+      <div id="extras" class="chips"></div>
+    </section>
+    <p id="first-run" class="first-run" hidden>
+      Nothing is backed up yet. Switch on FTP in nx2-flow or open its Transfer screen: the first backup starts within a minute.
+    </p>
+  </main>
+
+  <aside id="drawer" class="drawer" aria-hidden="true" aria-labelledby="d-title" role="dialog">
+    <div class="drawer-backdrop" id="d-backdrop"></div>
+    <div class="drawer-head">
+      <div class="d-cover" id="d-cover" title="Drop a picture here to use it as the cover"></div>
+      <div class="d-meta">
+        <h1 id="d-title"></h1>
+        <p class="d-id" id="d-id"></p>
+        <div class="d-cover-actions">
+          <button class="link" id="d-cover-change" type="button">Change cover</button>
+          <button class="link" id="d-cover-reset" type="button" hidden>Use the console's cover</button>
+          <input type="file" id="d-cover-file" accept="image/jpeg,image/png,image/webp" hidden>
+        </div>
+      </div>
+      <button class="icon-btn close" id="d-close" type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <nav class="tabs" id="d-tabs" role="tablist"></nav>
+    <p class="d-path" id="d-path"></p>
+    <ol class="timeline" id="d-versions"></ol>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <dialog id="modal" class="modal">
+    <form method="dialog" class="modal-inner" id="modal-inner"></form>
+  </dialog>
+
+  <dialog id="info" class="modal">
+    <form method="dialog" class="modal-inner" id="info-inner"></form>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

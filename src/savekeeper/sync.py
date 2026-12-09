@@ -4,11 +4,9 @@ folder whose contents changed."""
 from __future__ import annotations
 
 import hashlib
-import json
 import logging
 import os
 import shutil
-import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +14,7 @@ from pathlib import Path
 from savekeeper.config import Config
 from savekeeper.discover import discover_sets, resolve_titles
 from savekeeper.remote import NotFound, Remote, join
-from savekeeper.store import MANIFEST_NAME, FileRow, SaveSet, Store, iso, now_utc
+from savekeeper.store import FileRef, FileRow, SaveSet, Store, now_utc, sha256_file
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +33,10 @@ class SetResult:
     bytes: int = 0
     fetched: int = 0
     fetched_bytes: int = 0
+    title_id: str | None = None
+    version_id: int | None = None
+    previous_version_id: int | None = None  # the newest version before this pass, if any
+    previous_bytes: int | None = None
 
 
 @dataclass
@@ -55,14 +57,6 @@ class SyncReport:
     @property
     def new_versions(self) -> list[SetResult]:
         return [r for r in self.results if r.status == "new version"]
-
-
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def manifest_hash(items: dict[str, _Item]) -> str:
@@ -110,20 +104,26 @@ def sync_set(
     moment = now_utc()
     set_dir = store.register(save_set, moment)
     title = title_of(store, save_set)
+    latest = store.latest_version(save_set.key)
+    result = SetResult(
+        save_set.key, title, save_set.kind, "unchanged", title_id=save_set.title_id,
+        previous_version_id=latest.id if latest else None, previous_bytes=latest.bytes if latest else None,
+    )
     try:
         listing = remote.walk(save_set.remote_path)
     except NotFound:
-        return SetResult(save_set.key, title, save_set.kind, "gone")
+        result.status = "gone"
+        return result
     listing = {rel: e for rel, e in listing.items() if not rel.endswith(SKIP_SUFFIXES)}
     if not listing:
-        return SetResult(save_set.key, title, save_set.kind, "empty")
+        result.status = "empty"
+        return result
 
     known = store.files(save_set.key)
     current = store.current_path(set_dir)
     staging = store.new_staging()
     small = cfg.always_fetch_below_mb * 1024 * 1024
     items: dict[str, _Item] = {}
-    fetched = fetched_bytes = 0
     try:
         for rel, entry in sorted(listing.items()):
             row = known.get(rel)
@@ -145,46 +145,26 @@ def sync_set(
             target.parent.mkdir(parents=True, exist_ok=True)
             with open(target, "wb") as handle:
                 size = remote.download(join(save_set.remote_path, rel), handle)
-            fetched += 1
-            fetched_bytes += size
+            result.fetched += 1
+            result.fetched_bytes += size
             items[rel] = _Item(size, entry.mtime, sha256_file(target), target, fetched=True)
 
         digest = manifest_hash(items)
-        latest = store.latest_version(save_set.key)
-        result = SetResult(
-            save_set.key, title, save_set.kind, "unchanged",
-            files=len(items), bytes=sum(i.size for i in items.values()), fetched=fetched, fetched_bytes=fetched_bytes,
-        )
+        result.files = len(items)
+        result.bytes = sum(i.size for i in items.values())
         if latest is None or latest.manifest != digest:
-            label = store.unique_label(set_dir, moment)
-            archive = f"{set_dir}/{label}.zip"
-            _write_zip(store.archive_path(archive), items, save_set, title, moment, reason)
-            store.add_version(save_set.key, moment, label, reason, digest, len(items), result.bytes, archive)
+            for item in items.values():
+                if not store.has_blob(item.sha256):
+                    store.put_blob(item.source, item.sha256)
+            label = store.unique_label(save_set.key, moment)
+            files = {rel: FileRef(i.sha256, i.size) for rel, i in items.items()}
+            result.version_id = store.add_version(save_set.key, moment, label, reason, digest, files)
             result.status, result.label = "new version", label
         _update_current(current, items)
         store.replace_files(save_set.key, [FileRow(rel, i.size, i.mtime, i.sha256) for rel, i in items.items()])
         return result
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-
-
-def _write_zip(target: Path, items: dict[str, _Item], save_set: SaveSet, title: str, moment: datetime, reason: str) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_name(target.name + ".part")
-    manifest = {
-        "title": title,
-        "title_id": save_set.title_id,
-        "folder": save_set.kind,
-        "console_path": save_set.remote_path,
-        "captured_at": iso(moment),
-        "reason": reason,
-        "files": {rel: {"size": i.size, "sha256": i.sha256} for rel, i in sorted(items.items())},
-    }
-    with zipfile.ZipFile(partial, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6, strict_timestamps=False) as archive:
-        for rel, item in sorted(items.items()):
-            archive.write(item.source, rel)
-        archive.writestr(MANIFEST_NAME, json.dumps(manifest, indent=2, ensure_ascii=False))
-    os.replace(partial, target)
 
 
 def _update_current(current: Path, items: dict[str, _Item]) -> None:

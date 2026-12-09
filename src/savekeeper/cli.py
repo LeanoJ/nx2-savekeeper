@@ -10,13 +10,18 @@ import sys
 from pathlib import Path
 
 from savekeeper import __version__
+from savekeeper.backup import backup
 from savekeeper.config import PROTOCOLS, Config, ConfigError
 from savekeeper.daemon import Daemon, healthy
 from savekeeper.lock import Busy, DataLock
+from savekeeper.notify import Notifier
 from savekeeper.remote import RemoteError, connect, probe
 from savekeeper.restore import (
     EXTRA_MODES,
     RestoreError,
+    WritePlan,
+    checked_files,
+    copy,
     export_version,
     find_one_set,
     find_sets,
@@ -24,9 +29,9 @@ from savekeeper.restore import (
     restore,
     title_label,
 )
-from savekeeper.retention import expired, prune
-from savekeeper.store import Store, now_utc
-from savekeeper.sync import human_size, run_sync
+from savekeeper.retention import prune, why_kept
+from savekeeper.store import Store, now_utc, safe_name
+from savekeeper.sync import human_size
 
 log = logging.getLogger("savekeeper")
 
@@ -64,11 +69,28 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rest.add_argument("--yes", action="store_true", help="really write; without it, only show what would change")
 
-    export = commands.add_parser("export", help="unpack a kept version into a folder on this machine")
+    cp = commands.add_parser(
+        "copy", help="write a kept version of one save folder into another of the same game (asks for --yes)"
+    )
+    cp.add_argument("query", help="part of the game's name, its title id or the console path")
+    cp.add_argument("--from", dest="kind", required=True, help="the save folder to copy from (save, lfs-save, ...)")
+    cp.add_argument("--to", dest="to_kind", required=True, help="the save folder to copy into")
+    cp.add_argument("--version", dest="pick", default="latest", help="latest (default), a number from `versions` or a label")
+    cp.add_argument("--user", help="the console user's folder (32 hex digits), when there are several")
+    cp.add_argument("--extra", choices=EXTRA_MODES, default="keep", help="files in the target that aren't in the version")
+    cp.add_argument("--yes", action="store_true", help="really write; without it, only show what would change")
+
+    export = commands.add_parser("export", help="unpack a kept version into a folder (or a zip) on this machine")
     export.add_argument("query")
     export.add_argument("--kind")
     export.add_argument("--version", dest="pick", default="latest")
-    export.add_argument("--out", type=Path, required=True, help="the folder to unpack into")
+    export.add_argument("--out", type=Path, required=True, help="the folder to unpack into, or the zip file with --zip")
+    export.add_argument("--zip", action="store_true", help="write a zip file instead of unpacking")
+
+    events = commands.add_parser("events", help="show warnings and what happened lately")
+    events.add_argument("--limit", type=int, default=30)
+
+    commands.add_parser("notify-test", help="send a test notification to every NOTIFY_URLS target")
 
     pr = commands.add_parser("prune", help="remove versions the retention rule no longer keeps")
     pr.add_argument("--dry-run", action="store_true", help="only show what would be removed")
@@ -125,15 +147,19 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(args.verbose)
     try:
         cfg = load_config(args)
-        cfg.validate(need_host=command in ("run", "sync", "restore", "probe"))
+        cfg.validate(need_host=command in ("run", "sync", "restore", "copy", "probe"))
         if command == "health":
             return cmd_health(cfg)
         if command == "probe":
             return cmd_probe(cfg)
+        if command == "notify-test":
+            return cmd_notify_test(cfg)
         with Store(cfg.data_dir) as store:
+            convert_legacy(cfg, store)
             handler = {
                 "run": cmd_run, "sync": cmd_sync, "list": cmd_list, "versions": cmd_versions,
-                "restore": cmd_restore, "export": cmd_export, "prune": cmd_prune, "status": cmd_status,
+                "restore": cmd_restore, "copy": cmd_copy, "export": cmd_export, "prune": cmd_prune,
+                "status": cmd_status, "events": cmd_events,
             }[command]
             return handler(cfg, store, args)
     except (ConfigError, RestoreError, Busy) as exc:
@@ -146,6 +172,16 @@ def main(argv: list[str] | None = None) -> int:
         return 130
 
 
+def convert_legacy(cfg: Config, store: Store) -> None:
+    """Version 0.1 kept each version as a zip file; store their files the new way, once."""
+    if not store.legacy_versions():
+        return
+    log.info("converting the zip files of version 0.1 into the new store (once)...")
+    with DataLock(cfg.data_dir, wait=600):
+        count = store.convert_legacy()
+    log.info("converted %d version(s)", count)
+
+
 # ---------------------------------------------------------------------- commands
 
 
@@ -155,17 +191,13 @@ def cmd_run(cfg: Config, store: Store, args: argparse.Namespace) -> int:
 
 
 def cmd_sync(cfg: Config, store: Store, args: argparse.Namespace) -> int:
-    with DataLock(cfg.data_dir, wait=60):
-        with connect(cfg) as remote:
-            report = run_sync(cfg, store, remote, force_fetch=args.force)
-        pruned = prune(store, cfg, now_utc())
-    for result in report.results:
+    outcome = backup(cfg, store, trigger="cli", force_fetch=args.force, lock_wait=60)
+    for result in outcome.report.results:
         note = f"new version {result.label}" if result.status == "new version" else result.status
         print(f"  {result.title:<48.48} {result.kind:<12} {result.files:>4} file(s) {human_size(result.bytes):>9}  {note}")
-    print(
-        f"{len(report.results)} save folder(s) by {report.protocol.upper()}, {len(report.new_versions)} new version(s)"
-        + (f", {len(pruned.removed)} old version(s) removed" if pruned.removed else "")
-    )
+    print(outcome.summary())
+    for warning in outcome.warnings:
+        print(f"warning: {warning.message}")
     return 0
 
 
@@ -194,12 +226,15 @@ def cmd_versions(cfg: Config, store: Store, args: argparse.Namespace) -> int:
     now = now_utc()
     for row in rows:
         versions = store.versions(row.key)
-        going = {v.id for v in expired(versions, cfg, now)}
+        kept = why_kept(versions, cfg, now)
         print(f"{title_label(store, row)} / {row.kind}   ({row.remote_path})")
-        print(f"  {'#':>3}  {'Label':<21} {'Files':>5} {'Size':>9}  Reason")
+        print(f"  {'#':>3}  {'Label':<21} {'Files':>5} {'Size':>9}  {'Kept as':<8} Reason")
         for index, version in enumerate(versions, 1):
-            flag = "  (expires at the next prune)" if version.id in going else ""
-            print(f"  {index:>3}  {version.label:<21} {version.files:>5} {human_size(version.bytes):>9}  {version.reason}{flag}")
+            keep = kept.get(version.id, "expires")
+            print(
+                f"  {index:>3}  {version.label:<21} {version.files:>5} {human_size(version.bytes):>9}  "
+                f"{keep:<8} {version.reason}"
+            )
         print()
     return 0
 
@@ -212,31 +247,63 @@ def cmd_restore(cfg: Config, store: Store, args: argparse.Namespace) -> int:
     with DataLock(cfg.data_dir, wait=60):
         with connect(cfg) as remote:
             plan = restore(cfg, store, remote, row, version, extra=args.extra, apply=args.yes)
+    if plan.done:
+        store.add_event("restore", f"Restored {title_label(store, row)} ({row.kind}) to {version.label}: "
+                        f"{len(plan.write)} file(s) written", row.title_id, row.key)
+    print_plan(plan, args.extra)
+    return 0
+
+
+def cmd_copy(cfg: Config, store: Store, args: argparse.Namespace) -> int:
+    row = find_one_set(store, args.query, args.kind)
+    version = pick_version(store.versions(row.key), args.pick)
+    print(f"{title_label(store, row)}: copying {row.kind} version {version.label} into {args.to_kind}")
+    with DataLock(cfg.data_dir, wait=60):
+        with connect(cfg) as remote:
+            plan = copy(cfg, store, remote, row, version, args.to_kind, user=args.user, extra=args.extra, apply=args.yes)
+    print(f"console folder: {plan.target.remote_path}")
+    if plan.done:
+        store.add_event("copy", f"Copied {title_label(store, row)} {row.kind} {version.label} into {plan.target.kind}: "
+                        f"{len(plan.write)} file(s) written", row.title_id, plan.target.key)
+    print_plan(plan, args.extra)
+    return 0
+
+
+def print_plan(plan: WritePlan, extra: str) -> None:
     verb = "wrote" if plan.done else "would write"
     print(f"{verb} {len(plan.write)} file(s); {len(plan.same)} already the same")
     for rel in plan.write:
         print(f"  write  {rel}")
     if plan.extra:
-        action = {"keep": "keep", "rename": "rename", "delete": "delete"}[args.extra]
-        print(f"{len(plan.extra)} file(s) on the console aren't in this version ({action}):")
+        print(f"{len(plan.extra)} file(s) on the console aren't in this version ({extra}):")
         for rel in plan.extra:
-            print(f"  {action:<6} {rel}")
+            print(f"  {extra:<6} {rel}")
     if plan.before and plan.before.status == "new version":
         print(f"what was on the console was backed up first as version {plan.before.label}")
     if not plan.done:
-        print("Nothing was written. Close the game, then run the same command with --yes to write it back.")
-    elif not plan.write and not (plan.extra and args.extra != "keep"):
-        print("The console already had this version.")
+        print("Nothing was written. Close the game, then run the same command with --yes to write it.")
+    elif not plan.write and not (plan.extra and extra != "keep"):
+        print("The console already had this.")
     else:
         print("Done.")
-    return 0
 
 
 def cmd_export(cfg: Config, store: Store, args: argparse.Namespace) -> int:
     row = find_one_set(store, args.query, args.kind)
     version = pick_version(store.versions(row.key), args.pick)
-    written = export_version(store, version, args.out)
-    print(f"unpacked {len(written)} file(s) of {title_label(store, row)} / {row.kind} {version.label} into {args.out}")
+    if args.zip:
+        checked_files(store, version)
+        out = args.out
+        if out.is_dir():
+            out = out / f"{safe_name(title_label(store, row))} - {row.kind} - {version.label}.zip"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with open(out, "wb") as handle:
+            store.write_zip(version, handle, {"title": title_label(store, row), "title_id": row.title_id,
+                                              "folder": row.kind, "console_path": row.remote_path})
+        print(f"wrote {version.files} file(s) of {title_label(store, row)} / {row.kind} {version.label} to {out}")
+    else:
+        written = export_version(store, version, args.out)
+        print(f"unpacked {len(written)} file(s) of {title_label(store, row)} / {row.kind} {version.label} into {args.out}")
     print(f"on the console they belong in {row.remote_path}")
     return 0
 
@@ -245,10 +312,39 @@ def cmd_prune(cfg: Config, store: Store, args: argparse.Namespace) -> int:
     with DataLock(cfg.data_dir, wait=60):
         report = prune(store, cfg, now_utc(), dry_run=args.dry_run)
     verb = "would remove" if args.dry_run else "removed"
+    keys = {row.key: row for row in store.sets()}
     for version in report.removed:
-        print(f"  {verb} {version.archive}")
-    print(f"{verb} {len(report.removed)} version(s), {human_size(report.freed)}; keeping {report.kept}")
+        row = keys.get(version.set_key)
+        where = f"{title_label(store, row)} / {row.kind}" if row else version.set_key
+        print(f"  {verb} {where} {version.label}")
+    freed = "" if args.dry_run else f", freeing {human_size(report.freed)}"
+    print(f"{verb} {len(report.removed)} version(s){freed}; keeping {report.kept}")
     return 0
+
+
+def cmd_events(cfg: Config, store: Store, args: argparse.Namespace) -> int:
+    events = store.events(limit=args.limit)
+    if not events:
+        print("Nothing has happened yet.")
+        return 0
+    for event in reversed(events):
+        flag = "" if event.dismissed or event.kind not in ("new-folder", "shrunk", "error", "stale") else "  [open]"
+        print(f"{event.at.astimezone():%Y-%m-%d %H:%M}  {event.kind:<10} {event.message}{flag}")
+    return 0
+
+
+def cmd_notify_test(cfg: Config) -> int:
+    notifier = Notifier(cfg)
+    if not notifier.configured:
+        print("No NOTIFY_URLS are set.")
+        return 1
+    errors = notifier.send("test", "nx2-savekeeper", "Test notification: notifications work.")
+    for target in notifier.targets:
+        print(f"  {target.kind}")
+    for error in errors:
+        print(f"error: {error}", file=sys.stderr)
+    print("sent" if not errors else f"{len(errors)} of {len(notifier.targets)} failed")
+    return 0 if not errors else 3
 
 
 def cmd_probe(cfg: Config) -> int:

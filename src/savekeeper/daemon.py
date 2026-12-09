@@ -2,7 +2,8 @@
 
 Every POLL_SECONDS it knocks on the console (FTP first, then the Transfer screen). When the
 console appears, it backs everything up at once; while it stays reachable, again every
-RESYNC_MINUTES. Old versions are pruned after each backup. It never writes to the console."""
+RESYNC_MINUTES. Old versions are pruned after each backup. It never writes to the console on
+its own. The web interface runs beside it (WEB_PORT)."""
 
 from __future__ import annotations
 
@@ -10,15 +11,15 @@ import logging
 import signal
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from savekeeper import __version__
+from savekeeper.backup import backup
 from savekeeper.config import Config
-from savekeeper.lock import Busy, DataLock
-from savekeeper.remote import RemoteError, connect, probe
-from savekeeper.retention import prune
-from savekeeper.store import Store, iso, now_utc
-from savekeeper.sync import human_size, run_sync
+from savekeeper.lock import Busy
+from savekeeper.notify import Notifier
+from savekeeper.remote import RemoteError, probe
+from savekeeper.store import Store, iso, now_utc, parse_iso
 
 log = logging.getLogger(__name__)
 
@@ -29,21 +30,26 @@ class Daemon:
     def __init__(self, cfg: Config, store: Store):
         self.cfg = cfg
         self.store = store
+        self.notifier = Notifier(cfg)
         self.stopping = threading.Event()
+        self.wake = threading.Event()  # set by the web interface to look for the console at once
         self.online = False
         self.next_sync = 0.0  # time.monotonic() at which a sync is due while online
+        self.web = None
         self.status: dict = {
             "service": "nx2-savekeeper",
             "version": __version__,
             "host": cfg.host,
             "state": "starting",
             "poll_seconds": cfg.poll_seconds,
+            "protocol": None,
             "last_seen_online": None,
             "last_sync": None,
             "last_error": None,
+            "stale_notified_run": None,
         }
         previous = store.read_status()
-        for key in ("last_seen_online", "last_sync", "last_error"):
+        for key in ("last_seen_online", "last_sync", "last_error", "stale_notified_run"):
             self.status[key] = previous.get(key)
 
     # ------------------------------------------------------------------ loop
@@ -58,18 +64,28 @@ class Daemon:
             __version__, cfg.host, cfg.ftp_port, cfg.ttx_port, cfg.protocol, cfg.data_dir,
         )
         log.info(
-            "checking every %ds; while reachable, a backup every %d min; keeping %d days and at least %d versions",
-            cfg.poll_seconds, cfg.resync_minutes, cfg.retention_days, cfg.keep_min_versions,
+            "checking every %ds; while reachable, a backup every %d min; keeping %s",
+            cfg.poll_seconds, cfg.resync_minutes, cfg.retention_summary(),
         )
+        if self.notifier.configured:
+            log.info("notifications: %s to %d target(s)", ", ".join(cfg.notify_on), len(self.notifier.targets))
+        if cfg.web_port:
+            from savekeeper.web.server import start_web
+
+            self.web = start_web(cfg, daemon=self)
         self._set_state("waiting")
         while not self.stopping.is_set():
             try:
                 self.tick()
+                self.check_stale()
             except Exception:  # keep the service alive; the next tick tries again
                 log.exception("unexpected error")
                 self._record_error("unexpected error, see the log")
             self._write_status()
-            self.stopping.wait(cfg.poll_seconds)
+            self.wake.wait(cfg.poll_seconds)
+            self.wake.clear()
+        if self.web is not None:
+            self.web.shutdown()
         self._set_state("stopped")
         self._write_status()
         log.info("stopped")
@@ -94,16 +110,12 @@ class Daemon:
         else:
             self._set_state("online")
 
-    def sync(self, protocols: list[str]) -> None:
-        started = time.monotonic()
+    def sync(self, protocols: list[str], trigger: str = "auto") -> None:
         moment = now_utc()
         self._set_state("syncing")
         self._write_status()
         try:
-            with DataLock(self.cfg.data_dir):
-                with connect(self.cfg, protocols) as remote:
-                    report = run_sync(self.cfg, self.store, remote)
-                pruned = prune(self.store, self.cfg, now_utc())
+            outcome = backup(self.cfg, self.store, trigger=trigger, protocols=protocols, notifier=self.notifier)
         except Busy as exc:
             log.info("%s", exc)
             self.next_sync = time.monotonic() + self.cfg.poll_seconds
@@ -115,28 +127,36 @@ class Daemon:
             self.next_sync = time.monotonic() + RETRY_AFTER_ERROR
             self._set_state("online")
             return
-        took = time.monotonic() - started
-        new = report.new_versions
-        fetched = sum(r.fetched for r in report.results)
-        fetched_bytes = sum(r.fetched_bytes for r in report.results)
-        log.info(
-            "backup done in %.1fs by %s: %d save folder(s), %d new version(s), %d file(s) fetched (%s)%s",
-            took, report.protocol.upper(), len(report.results), len(new), fetched, human_size(fetched_bytes),
-            f", {len(pruned.removed)} old version(s) removed" if pruned.removed else "",
-        )
         self.status["last_sync"] = {
             "at": iso(moment),
-            "protocol": report.protocol,
-            "seconds": round(took, 1),
-            "save_folders": len(report.results),
-            "new_versions": [f"{r.title} ({r.kind}) {r.label}" for r in new],
-            "fetched_files": fetched,
-            "fetched_bytes": fetched_bytes,
-            "pruned_versions": len(pruned.removed),
+            "protocol": outcome.report.protocol,
+            "seconds": round(outcome.seconds, 1),
+            "save_folders": len(outcome.report.results),
+            "new_versions": [f"{r.title} ({r.kind}) {r.label}" for r in outcome.report.new_versions],
+            "fetched_files": outcome.fetched,
+            "fetched_bytes": outcome.fetched_bytes,
+            "pruned_versions": len(outcome.pruned.removed),
+            "warnings": len(outcome.warnings),
         }
         self.status["last_error"] = None
         self.next_sync = time.monotonic() + self.cfg.resync_minutes * 60
         self._set_state("online")
+
+    def check_stale(self) -> None:
+        """Tell once when no backup has succeeded for NOTIFY_STALE_DAYS."""
+        days = self.cfg.notify_stale_days
+        if not days:
+            return
+        last = self.store.last_good_run()
+        if last is None or self.status.get("stale_notified_run") == last["id"]:
+            return
+        age = now_utc() - parse_iso(last["finished"])
+        if age < timedelta(days=days):
+            return
+        message = f"No backup of the console for {age.days} days. Switch on FTP or open the Transfer screen."
+        self.store.add_event("stale", message)
+        self.notifier.send("stale", "nx2-savekeeper: no recent backup", message)
+        self.status["stale_notified_run"] = last["id"]
 
     # ------------------------------------------------------------------ status.json
 
@@ -148,6 +168,7 @@ class Daemon:
 
     def _write_status(self) -> None:
         self.status["heartbeat"] = iso(now_utc())
+        self.status["next_sync_in"] = max(0, round(self.next_sync - time.monotonic())) if self.online else None
         try:
             self.store.write_status(self.status)
         except OSError as exc:

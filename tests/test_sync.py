@@ -3,6 +3,7 @@ MLSD). Each test runs once per way in."""
 
 from __future__ import annotations
 
+import io
 import json
 import zipfile
 
@@ -50,7 +51,7 @@ def test_titles_get_their_names(cfg, store, server):
     assert dirs[f"donor/{DONOR.lower()}"] == f"Example Host Game [{DONOR.lower()}]/donor-saves"
 
 
-def test_current_copy_and_archive(cfg, store, server, console):
+def test_current_copy_and_stored_version(cfg, store, server, console):
     backup(cfg, store)
     row = store.set_row(f"{LFS.lower()}/lfs-save")
     current = store.current_path(row.dir)
@@ -58,12 +59,17 @@ def test_current_copy_and_archive(cfg, store, server, console):
     assert (current / USER / "caption.sav").read_bytes() == b"caption"
     assert not (current / USER / "0" / "progress.sav.ttpart").exists()  # a transfer's leftovers are skipped
     version = store.latest_version(row.key)
-    with zipfile.ZipFile(store.archive_path(version.archive)) as archive:
+    files = store.version_files(version.id)
+    assert set(files) == {f"{USER}/0/progress.sav", f"{USER}/caption.sav"}
+    assert store.blob_bytes(files[f"{USER}/caption.sav"].sha256) == b"caption"
+    buffer = io.BytesIO()
+    store.write_zip(version, buffer, {"title": "Example Platformer"})
+    with zipfile.ZipFile(buffer) as archive:
         names = set(archive.namelist())
         manifest = json.loads(archive.read(MANIFEST_NAME))
+        assert archive.read(f"{USER}/0/progress.sav") == b"progress-1" * 50
     assert names == {f"{USER}/0/progress.sav", f"{USER}/caption.sav", MANIFEST_NAME}
     assert manifest["title"] == "Example Platformer"
-    assert manifest["console_path"] == f"/nx2-flow/{LFS}/lfs-save"
     assert manifest["files"][f"{USER}/caption.sav"]["size"] == 7
 
 
@@ -96,7 +102,10 @@ def test_a_changed_save_makes_a_new_version(cfg, store, server, console):
     assert all(r.status in ("unchanged", "empty") for k, r in report.items() if k != oot.key)
     versions = store.versions(oot.key)
     assert len(versions) == 2
-    assert all(store.archive_path(v.archive).exists() for v in versions)
+    newer, older = (store.version_files(v.id) for v in versions)
+    assert newer["options.cfg"] == older["options.cfg"]  # unchanged: the same stored file
+    assert newer["save0.sav"] != older["save0.sav"]
+    assert store.blob_bytes(older["save0.sav"].sha256) == b"oot-slot-0" * 100
     current = store.current_path(store.set_row(oot.key).dir)
     assert (current / "save0.sav").read_bytes() == b"oot-slot-1" * 100
 
@@ -150,4 +159,4 @@ def test_a_name_from_a_file_gives_way_to_the_games_own(cfg, store, server, conso
     assert store.title_source(THIRD.lower()) == "control data"
     backup(cfg, store)
     assert store.set_row(f"{THIRD.lower()}/saves").dir == f"Example Racer- Turbo [{THIRD.lower()}]/saves"
-    assert (cfg.data_dir / "archive" / f"Example Racer- Turbo [{THIRD.lower()}]" / "saves").is_dir()
+    assert (cfg.data_dir / "current" / f"Example Racer- Turbo [{THIRD.lower()}]" / "saves" / "slot1.bin").is_file()

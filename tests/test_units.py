@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import threading
 import zipfile
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -14,9 +18,10 @@ from savekeeper.discover import clean_title
 from savekeeper.lock import Busy, DataLock
 from savekeeper.remote.base import join
 from savekeeper.remote.ftp import parse_list_line
-from savekeeper.restore import RestoreError, pick_version
-from savekeeper.retention import expired, prune
-from savekeeper.store import SaveSet, Store, Version, iso, safe_name
+from savekeeper.notify import Notifier, parse_target
+from savekeeper.restore import RestoreError, map_files, pick_version
+from savekeeper.retention import expired, prune, why_kept
+from savekeeper.store import FileRef, SaveSet, Store, Version, iso, safe_name
 
 
 # ---------------------------------------------------------------------- FTP listings
@@ -54,22 +59,44 @@ def test_join():
 def test_config_defaults():
     cfg = Config.from_env({"SWITCH_HOST": "10.0.0.5"})
     cfg.validate()
-    assert (cfg.ftp_port, cfg.ttx_port, cfg.retention_days, cfg.keep_min_versions) == (6700, 28302, 30, 3)
-    assert cfg.data_dir == Path("/data")
+    assert (cfg.ftp_port, cfg.ttx_port) == (6700, 28302)
+    tiers = (cfg.keep_all_days, cfg.keep_daily_days, cfg.keep_weekly_weeks, cfg.keep_monthly_months, cfg.keep_min_versions)
+    assert tiers == (7, 30, 12, 12, 3)
+    assert cfg.data_dir == Path("/data") and cfg.web_port == 8080 and cfg.notify_urls == []
+    assert cfg.notify_on == ["warnings", "errors", "stale"]
 
 
 def test_config_values():
     cfg = Config.from_env(
-        {"SWITCH_HOST": "h", "RETENTION_DAYS": "7", "PROTOCOL": "TTX", "EXTRA_PATHS": "/switch/JKSV, /a/b ", "INCLUDE_DONOR_SAVES": "no"}
+        {
+            "SWITCH_HOST": "h", "PROTOCOL": "TTX", "EXTRA_PATHS": "/switch/JKSV, /a/b ", "INCLUDE_DONOR_SAVES": "no",
+            "KEEP_ALL_DAYS": "3", "KEEP_DAILY_DAYS": "0", "KEEP_MONTHLY_MONTHS": "24",
+            "NOTIFY_URLS": "https://ntfy.sh/x, json:http://h/hook", "NOTIFY_ON": "Warnings,backups", "WEB_PORT": "0",
+        }
     )
     cfg.validate()
-    assert cfg.retention_days == 7 and cfg.protocol == "ttx" and not cfg.include_donor_saves
+    assert cfg.protocol == "ttx" and not cfg.include_donor_saves
     assert cfg.extra_paths == ["/switch/JKSV", "/a/b"]
+    assert (cfg.keep_all_days, cfg.keep_daily_days, cfg.keep_weekly_weeks, cfg.keep_monthly_months) == (3, 0, 12, 24)
+    assert cfg.notify_urls == ["https://ntfy.sh/x", "json:http://h/hook"] and cfg.notify_on == ["warnings", "backups"]
+    assert cfg.web_port == 0
+    assert cfg.retention_summary().startswith("every version for 3 days, then one a week")
+
+
+def test_config_keeps_the_old_retention_setting():
+    cfg = Config.from_env({"SWITCH_HOST": "h", "RETENTION_DAYS": "30"})
+    assert (cfg.keep_all_days, cfg.keep_daily_days, cfg.keep_weekly_weeks, cfg.keep_monthly_months) == (30, 0, 0, 0)
 
 
 @pytest.mark.parametrize(
     "env",
-    [{}, {"SWITCH_HOST": "h", "PROTOCOL": "smb"}, {"SWITCH_HOST": "h", "EXTRA_PATHS": "relative"}],
+    [
+        {},
+        {"SWITCH_HOST": "h", "PROTOCOL": "smb"},
+        {"SWITCH_HOST": "h", "EXTRA_PATHS": "relative"},
+        {"SWITCH_HOST": "h", "NOTIFY_ON": "everything"},
+        {"SWITCH_HOST": "h", "WEB_PORT": "70000"},
+    ],
 )
 def test_config_rejects(env):
     with pytest.raises(ConfigError):
@@ -99,39 +126,71 @@ def test_clean_title():
     assert clean_title("Game (EU) [v0].xci") == "Game (EU)"
 
 
-# ---------------------------------------------------------------------- versions and retention
+# ---------------------------------------------------------------------- stored files, versions and retention
 
 
-def add(store: Store, key: str, when: datetime, label: str) -> Version:
-    archive = f"set/{label}.zip"
-    path = store.archive_path(archive)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(path, "w") as z:
-        z.writestr("f", label)
-    version_id = store.add_version(key, when, label, "sync", label, 1, 10, archive)
-    return next(v for v in store.versions(key) if v.id == version_id)
+def blob(store: Store, data: bytes) -> FileRef:
+    sha = hashlib.sha256(data).hexdigest()
+    source = store.root / "incoming"
+    source.write_bytes(data)
+    store.put_blob(source, sha)
+    source.unlink()
+    return FileRef(sha, len(data))
 
 
-def test_retention_keeps_recent_and_minimum(tmp_path):
-    cfg = Config(retention_days=30, keep_min_versions=3)
+def add(store: Store, key: str, when: datetime, label: str, files: dict[str, bytes] | None = None) -> Version:
+    refs = {rel: blob(store, data) for rel, data in (files or {"f": label.encode()}).items()}
+    return store.version(store.add_version(key, when, label, "sync", "{}", refs))
+
+
+def test_each_file_is_stored_once(tmp_path):
     now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
     with Store(tmp_path) as store:
         store.register(SaveSet("k", "0100aaaa0000b000", "save", "/nx2-flow/x/save"), now)
-        ages = [1, 2, 10, 40, 50, 60]  # days
-        for age in ages:
-            add(store, "k", now - timedelta(days=age), f"v{age}")
-        going = expired(store.versions("k"), cfg, now)
-        assert [v.label for v in going] == ["v40", "v50", "v60"]
+        big = bytes(range(256)) * 400
+        first = add(store, "k", now - timedelta(hours=2), "v1", {"big.sav": big, "small": b"1"})
+        second = add(store, "k", now - timedelta(hours=1), "v2", {"big.sav": big, "small": b"2"})
+        assert len(list(store.objects_root.glob("*/*.gz"))) == 3  # big.sav once, both small ones
+        assert store.blob_bytes(store.version_files(second.id)["big.sav"].sha256) == big
+        assert second.files == 2 and second.bytes == len(big) + 1
+        store.delete_version(first)
+        removed, freed = store.collect_garbage()
+        assert removed == 1 and freed > 0  # only v1's small file was no longer used
+        assert store.blob_bytes(store.version_files(second.id)["small"].sha256) == b"2"
+
+
+def test_retention_tiers(tmp_path):
+    cfg = Config(keep_all_days=7, keep_daily_days=30, keep_weekly_weeks=0, keep_monthly_months=0, keep_min_versions=1)
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+    with Store(tmp_path) as store:
+        store.register(SaveSet("k", "0100aaaa0000b000", "save", "/nx2-flow/x/save"), now)
+        for label, age in [("h1", timedelta(hours=1)), ("h2", timedelta(hours=2)), ("d3", timedelta(days=3)),
+                           ("d10-late", timedelta(days=10)), ("d10-early", timedelta(days=10, hours=2)),
+                           ("d40", timedelta(days=40))]:
+            add(store, "k", now - age, label)
+        reasons = {v.label: r for v in store.versions("k") if (r := why_kept(store.versions("k"), cfg, now).get(v.id))}
+        assert reasons == {"h1": "newest", "h2": "recent", "d3": "recent", "d10-late": "daily"}
+        assert [v.label for v in expired(store.versions("k"), cfg, now)] == ["d10-early", "d40"]
         report = prune(store, cfg, now, dry_run=True)
-        assert len(report.removed) == 3 and len(store.versions("k")) == 6
-        report = prune(store, cfg, now)
-        assert [v.label for v in store.versions("k")] == ["v1", "v2", "v10"]
-        assert not store.archive_path("set/v40.zip").exists()
-        assert store.archive_path("set/v1.zip").exists()
+        assert len(report.removed) == 2 and len(store.versions("k")) == 6
+        prune(store, cfg, now)
+        assert [v.label for v in store.versions("k")] == ["h1", "h2", "d3", "d10-late"]
+
+
+def test_retention_monthly(tmp_path):
+    cfg = Config(keep_all_days=0, keep_daily_days=0, keep_weekly_weeks=0, keep_monthly_months=6, keep_min_versions=1)
+    now = datetime(2026, 12, 9, 12, tzinfo=timezone.utc)
+    with Store(tmp_path) as store:
+        store.register(SaveSet("k", "0100aaaa0000b000", "save", "/nx2-flow/x/save"), now)
+        for label, when in [("nov25", datetime(2026, 11, 25, 12)), ("nov20", datetime(2026, 11, 20, 12)),
+                            ("oct05", datetime(2026, 10, 5, 12)), ("mar01", datetime(2026, 3, 1, 12))]:
+            add(store, "k", when.replace(tzinfo=timezone.utc), label)
+        prune(store, cfg, now)
+        assert [v.label for v in store.versions("k")] == ["nov25", "oct05"]
 
 
 def test_retention_keeps_minimum_when_all_old(tmp_path):
-    cfg = Config(retention_days=30, keep_min_versions=3)
+    cfg = Config(keep_all_days=30, keep_daily_days=0, keep_weekly_weeks=0, keep_monthly_months=0, keep_min_versions=3)
     now = datetime(2026, 12, 9, tzinfo=timezone.utc)
     with Store(tmp_path) as store:
         store.register(SaveSet("extra/x", None, "extra", "/x"), now)
@@ -168,17 +227,102 @@ def test_register_moves_folders_when_the_name_arrives(tmp_path):
         assert first == "[0100aaaa0000b000]/save"
         (store.current_path(first)).mkdir(parents=True)
         (store.current_path(first) / "f").write_text("x")
-        version = add(store, save_set.key, now, "v1")
-        store.db.execute("UPDATE versions SET archive = ? WHERE id = ?", (f"{first}/v1.zip", version.id))
-        store.archive_path(f"{first}/v1.zip").parent.mkdir(parents=True)
-        store.archive_path("set/v1.zip").rename(store.archive_path(f"{first}/v1.zip"))
         store.set_title("0100aaaa0000b000", "Example: Game", "control data")
         second = store.register(save_set, now)
         assert second == "Example- Game [0100aaaa0000b000]/save"
         assert (store.current_path(second) / "f").read_text() == "x"
         assert not (tmp_path / "current" / "[0100aaaa0000b000]").exists()
-        assert store.versions(save_set.key)[0].archive == f"{second}/v1.zip"
-        assert store.archive_path(f"{second}/v1.zip").exists()
+
+
+def test_versions_of_0_1_are_converted(tmp_path):
+    now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+    with Store(tmp_path) as store:
+        store.register(SaveSet("k", "0100aaaa0000b000", "save", "/nx2-flow/x/save"), now)
+        archive = store.archive_path("[0100aaaa0000b000]/save/v1.zip")
+        archive.parent.mkdir(parents=True)
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("save0.sav", b"slot" * 10)
+            z.writestr("sub/options.cfg", b"lang=en")
+            z.writestr("_savekeeper.json", json.dumps({"title": "x"}))
+        store.db.execute(
+            "INSERT INTO versions (set_key, captured_at, label, reason, manifest, files, bytes, archive) "
+            "VALUES ('k', ?, 'v1', 'sync', '{}', 2, 47, '[0100aaaa0000b000]/save/v1.zip')",
+            (iso(now),),
+        )
+        store.db.commit()
+        assert len(store.legacy_versions()) == 1
+        assert store.convert_legacy() == 1
+        version = store.versions("k")[0]
+        files = store.version_files(version.id)
+        assert set(files) == {"save0.sav", "sub/options.cfg"} and version.archive == ""
+        assert store.blob_bytes(files["sub/options.cfg"].sha256) == b"lang=en"
+        assert not store.legacy_versions() and not (tmp_path / "archive").exists()
+
+
+def test_map_files_between_save_folders():
+    user = "0123456789abcdef0123456789abcdef"
+    ref = FileRef("0" * 64, 1)
+    plain = {"save0.sav": ref, "sub/x": ref}
+    assert set(map_files(plain, "save", "lfs-save", None, user)) == {f"{user}/save0.sav", f"{user}/sub/x"}
+    per_user = {f"{user}/save0.sav": ref, "other/ignored": ref}
+    assert set(map_files(per_user, "lfs-save", "save", user, None)) == {"save0.sav"}
+    with pytest.raises(RestoreError):
+        map_files(plain, "save", "lfs-save", None, None)
+
+
+# ---------------------------------------------------------------------- notifications
+
+
+def test_notify_targets_are_recognised():
+    kinds = {
+        "https://discord.com/api/webhooks/1/abc": "discord",
+        "http://ha.local:8123/api/webhook/savekeeper": "homeassistant",
+        "https://gotify.local/message?token=x": "gotify",
+        "https://ntfy.sh/my-topic": "ntfy",
+        "ntfy:https://push.example.org/topic": "ntfy",
+        "https://example.org/hook": "json",
+        "json:https://ntfy.example.org/x": "json",
+    }
+    assert {url: parse_target(url).kind for url in kinds} == kinds
+    assert parse_target("ntfy:https://push.example.org/topic").url == "https://push.example.org/topic"
+
+
+@pytest.fixture
+def capture():
+    received: list[tuple[str, dict]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.path, json.loads(body)))
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", received
+    server.shutdown()
+
+
+def test_notifications_are_sent(capture):
+    base, received = capture
+    cfg = Config(
+        notify_urls=[f"{base}/api/webhook/sk", f"ntfy:{base}/saves", f"json:{base}/hook", "http://127.0.0.1:1/down"],
+        notify_on=["warnings"],
+    )
+    notifier = Notifier(cfg)
+    assert notifier.send("backups", "t", "m") == []  # not asked for
+    assert received == []
+    errors = notifier.send("warnings", "Check a save", "It shrank", {"kind": "shrunk"})
+    assert len(errors) == 1 and "127.0.0.1:1" in errors[0]  # one target down; the others still get it
+    by_path = dict(received)
+    assert by_path["/api/webhook/sk"] == {"title": "Check a save", "message": "It shrank", "event": "warnings",
+                                          "data": {"kind": "shrunk"}, "source": "nx2-savekeeper"}
+    assert by_path["/"]["topic"] == "saves" and by_path["/"]["title"] == "Check a save"
+    assert by_path["/hook"]["event"] == "warnings"
 
 
 # ---------------------------------------------------------------------- lock and health

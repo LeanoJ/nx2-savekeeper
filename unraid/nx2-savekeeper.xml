@@ -10,11 +10,11 @@
   <Support>https://github.com/LeanoJ/nx2-savekeeper/issues</Support>
   <Project>https://github.com/LeanoJ/nx2-savekeeper</Project>
   <ReadMe>https://github.com/LeanoJ/nx2-savekeeper#readme</ReadMe>
-  <Overview>Keeps versioned backups of the game saves nx2-flow stores on a Switch 2's SD card. Whenever the console can be reached (its FTP server or nx2-flow's Transfer screen), every save folder is backed up; a folder whose contents changed gets a new zipped version. Versions are kept for 30 days (configurable), and the newest few of each folder are always kept. It only reads from the console; restoring is a manual command.</Overview>
+  <Overview>Keeps versioned backups of the game saves nx2-flow stores on a Switch 2's SD card. Whenever the console can be reached (its FTP server or nx2-flow's Transfer screen), every save folder is backed up, and a folder whose contents changed gets a new version. Each file is stored once, however many versions use it. Versions are thinned out in tiers (every one for a week, then daily, weekly and monthly), all adjustable. A web interface shows your games with their covers and lets you download, restore or copy a version. It warns when a game seems to have started over, and can notify Home Assistant, ntfy, Discord or Gotify. It writes to the console only when you restore or copy.</Overview>
   <Category>Backup: Tools:</Category>
-  <WebUI/>
+  <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/LeanoJ/nx2-savekeeper/main/unraid/nx2-savekeeper.xml</TemplateURL>
-  <Icon/>
+  <Icon>https://raw.githubusercontent.com/LeanoJ/nx2-savekeeper/main/unraid/icon.png</Icon>
   <ExtraParams/>
   <PostArgs/>
   <CPUset/>
@@ -23,10 +23,18 @@
   <Requires>nx2-flow on the console, with its FTP server or the Transfer screen switched on when a backup should happen. Give the console a fixed IP address in your router.</Requires>
   <Config Name="Switch IP address" Target="SWITCH_HOST" Default="" Mode="" Description="The console's IP address on your network." Type="Variable" Display="always" Required="true" Mask="false"/>
   <Config Name="Backups" Target="/data" Default="/mnt/user/appdata/nx2-savekeeper" Mode="rw" Description="Where the backups, the database and status.json are kept. Put it on a share that is itself backed up if you can." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/nx2-savekeeper</Config>
-  <Config Name="Keep versions for (days)" Target="RETENTION_DAYS" Default="30" Mode="" Description="Versions older than this are removed (but see the next setting)." Type="Variable" Display="always" Required="false" Mask="false">30</Config>
+  <Config Name="Web interface" Target="8080" Default="8080" Mode="tcp" Description="The port of the web interface." Type="Port" Display="always" Required="false" Mask="false">8080</Config>
+  <Config Name="Web password" Target="WEB_PASSWORD" Default="" Mode="" Description="Asked for by the web interface (any user name). Leave empty for none." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Time zone" Target="TZ" Default="Europe/Berlin" Mode="" Description="For the names of the versions, the log and the daily, weekly and monthly tiers." Type="Variable" Display="always" Required="false" Mask="false">Europe/Berlin</Config>
+  <Config Name="Keep every version for (days)" Target="KEEP_ALL_DAYS" Default="7" Mode="" Description="Every version younger than this is kept. 0 turns this tier off." Type="Variable" Display="always" Required="false" Mask="false">7</Config>
+  <Config Name="Then one a day for (days)" Target="KEEP_DAILY_DAYS" Default="30" Mode="" Description="The day's last version, for this many days. 0 turns this tier off." Type="Variable" Display="always" Required="false" Mask="false">30</Config>
+  <Config Name="Then one a week for (weeks)" Target="KEEP_WEEKLY_WEEKS" Default="12" Mode="" Description="The week's last version, for this many weeks. 0 turns this tier off." Type="Variable" Display="always" Required="false" Mask="false">12</Config>
+  <Config Name="Then one a month for (months)" Target="KEEP_MONTHLY_MONTHS" Default="12" Mode="" Description="The month's last version, for this many months. 0 turns this tier off." Type="Variable" Display="always" Required="false" Mask="false">12</Config>
   <Config Name="Always keep (versions per save folder)" Target="KEEP_MIN_VERSIONS" Default="3" Mode="" Description="The newest this many versions of each save folder are kept however old they are." Type="Variable" Display="always" Required="false" Mask="false">3</Config>
-  <Config Name="Protocol" Target="PROTOCOL" Default="auto|ftp|ttx" Mode="" Description="auto tries the console's FTP server first, then nx2-flow's Transfer screen." Type="Variable" Display="always" Required="false" Mask="false">auto</Config>
-  <Config Name="Time zone" Target="TZ" Default="Europe/Berlin" Mode="" Description="For the names of the versions and the log." Type="Variable" Display="always" Required="false" Mask="false">Europe/Berlin</Config>
+  <Config Name="Notification URLs" Target="NOTIFY_URLS" Default="" Mode="" Description="Comma-separated. Home Assistant (http://ha:8123/api/webhook/ID), ntfy (https://ntfy.sh/TOPIC), Discord or Gotify webhooks, or json:URL for any other." Type="Variable" Display="always" Required="false" Mask="true"/>
+  <Config Name="Notify about" Target="NOTIFY_ON" Default="warnings,errors,stale" Mode="" Description="Any of: warnings, errors, stale (no backup for a while), backups." Type="Variable" Display="always" Required="false" Mask="false">warnings,errors,stale</Config>
+  <Config Name="Protocol" Target="PROTOCOL" Default="auto|ftp|ttx" Mode="" Description="auto tries the console's FTP server first, then nx2-flow's Transfer screen." Type="Variable" Display="advanced" Required="false" Mask="false">auto</Config>
+  <Config Name="No backup warning after (days)" Target="NOTIFY_STALE_DAYS" Default="7" Mode="" Description="Tell once when no backup succeeded for this many days. 0 turns it off." Type="Variable" Display="advanced" Required="false" Mask="false">7</Config>
   <Config Name="FTP port" Target="FTP_PORT" Default="6700" Mode="" Description="The console's FTP port." Type="Variable" Display="advanced" Required="false" Mask="false">6700</Config>
   <Config Name="FTP user" Target="FTP_USER" Default="anonymous" Mode="" Description="" Type="Variable" Display="advanced" Required="false" Mask="false">anonymous</Config>
   <Config Name="FTP password" Target="FTP_PASSWORD" Default="" Mode="" Description="Only if you set one on the console." Type="Variable" Display="advanced" Required="false" Mask="true"/>

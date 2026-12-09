@@ -23,6 +23,7 @@ COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 755 /usr/local/bin/entrypoint.sh
 
 VOLUME /data
+EXPOSE 8080
 
 HEALTHCHECK --interval=60s --timeout=15s --start-period=90s --retries=3 CMD ["savekeeper", "health"]
 

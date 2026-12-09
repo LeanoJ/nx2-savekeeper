@@ -1,0 +1,580 @@
+"""The web interface's server: static files and a JSON API, on Python's own HTTP server.
+
+Everything that touches the console (a backup, a restore, a copy) runs as a job in the
+background; the page polls /api/jobs/<id> for its result."""
+
+from __future__ import annotations
+
+import base64
+import hmac
+import itertools
+import json
+import logging
+import re
+import tempfile
+import threading
+import time
+import traceback
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from typing import Any, Callable
+
+from savekeeper import __version__
+from savekeeper.backup import backup
+from savekeeper.config import Config
+from savekeeper.lock import Busy, DataLock
+from savekeeper.notify import Notifier
+from savekeeper.remote import RemoteError, connect
+from savekeeper.restore import (
+    EXTRA_MODES,
+    PER_USER,
+    RestoreError,
+    WritePlan,
+    copy,
+    known_users,
+    restore,
+    user_folders,
+)
+from savekeeper.retention import why_kept
+from savekeeper.store import IMAGE_TYPES, SetRow, Store, Version, iso, now_utc, safe_name
+
+log = logging.getLogger(__name__)
+
+STATIC = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+}
+UPLOAD_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+MAX_UPLOAD = 8 << 20
+WARNING_KINDS = ("new-folder", "shrunk", "error", "stale")
+OWN_KINDS = re.compile(r"^(save|saves|lfs-save.*|lfs-saves.*|save-lfs.*)$", re.IGNORECASE)
+
+
+def kind_label(kind: str) -> str:
+    lowered = kind.lower()
+    if lowered == "save":
+        return "Game loader"
+    if lowered == "saves":
+        return "Loader slots"
+    if lowered == "lfs-save":
+        return "LayeredFS"
+    if lowered.startswith("lfs-saves"):
+        return "LayeredFS slots"
+    if lowered.startswith(("lfs-save", "save-lfs")):
+        return f"LayeredFS ({kind})"
+    if lowered == "donor-saves":
+        return "Host game"
+    return kind
+
+
+# ---------------------------------------------------------------------- jobs
+
+
+class Jobs:
+    """Work started from the page, run one after another per data folder (DataLock)."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.jobs: dict[int, dict] = {}
+        self.ids = itertools.count(1)
+
+    def start(self, kind: str, work: Callable[[], Any], **meta: Any) -> dict:
+        job = {"id": next(self.ids), "kind": kind, "state": "running", "started": iso(now_utc()), "result": None, "error": None, **meta}
+        with self.lock:
+            self.jobs[job["id"]] = job
+            for old in sorted(self.jobs)[:-50]:
+                if self.jobs[old]["state"] != "running":
+                    del self.jobs[old]
+
+        def run() -> None:
+            try:
+                job["result"] = work()
+                job["state"] = "done"
+            except (RestoreError, RemoteError, Busy) as exc:
+                job["error"], job["state"] = str(exc), "failed"
+            except Exception as exc:  # report it on the page, keep the server alive
+                log.error("job %s failed:\n%s", kind, traceback.format_exc())
+                job["error"], job["state"] = f"unexpected error: {exc}", "failed"
+            job["finished"] = iso(now_utc())
+
+        threading.Thread(target=run, name=f"job-{kind}", daemon=True).start()
+        return job
+
+    def get(self, job_id: int) -> dict | None:
+        return self.jobs.get(job_id)
+
+    def running(self) -> list[dict]:
+        return [job for job in self.jobs.values() if job["state"] == "running"]
+
+
+# ---------------------------------------------------------------------- what the page shows
+
+
+def version_json(version: Version, keep: str | None = None, changed: int | None = None) -> dict:
+    return {
+        "id": version.id,
+        "label": version.label,
+        "captured_at": iso(version.captured_at),
+        "reason": version.reason,
+        "files": version.files,
+        "bytes": version.bytes,
+        "keep": keep,
+        "changed": changed,
+    }
+
+
+def set_json(store: Store, row: SetRow) -> dict:
+    latest = store.latest_version(row.key)
+    count = store.db.execute("SELECT COUNT(*) FROM versions WHERE set_key = ?", (row.key,)).fetchone()[0]
+    return {
+        "key": row.key,
+        "kind": row.kind,
+        "label": kind_label(row.kind),
+        "remote_path": row.remote_path,
+        "versions": count,
+        "latest": version_json(latest) if latest else None,
+        "last_seen": iso(row.last_seen),
+        "own": bool(OWN_KINDS.match(row.kind)),
+    }
+
+
+def games_json(store: Store) -> dict:
+    names = store.titles()
+    open_warnings: dict[str, int] = {}
+    for event in store.events(limit=500, open_only=True, kinds=WARNING_KINDS):
+        if event.title_id:
+            open_warnings[event.title_id] = open_warnings.get(event.title_id, 0) + 1
+    games: dict[str, dict] = {}
+    extras = []
+    for row in store.sets():
+        entry = set_json(store, row)
+        if row.title_id is None:
+            extras.append(entry)
+            continue
+        game = games.setdefault(
+            row.title_id,
+            {"title_id": row.title_id, "name": names.get(row.title_id), "sets": [], "warnings": open_warnings.get(row.title_id, 0)},
+        )
+        game["sets"].append(entry)
+    activity = _activity(store)
+    for title_id, game in games.items():
+        game["activity"] = activity.get(title_id, [])
+        art = store.artwork(title_id)
+        game["artwork"] = f"/api/artwork/{title_id}?v={int(art.stat().st_mtime)}" if art else None
+        game["artwork_kind"] = art.parent.name if art else None
+        latest = [s["latest"] for s in game["sets"] if s["latest"]]
+        game["last_change"] = max((v["captured_at"] for v in latest), default=None)
+        game["versions"] = sum(s["versions"] for s in game["sets"])
+        game["bytes"] = sum(v["bytes"] for v in latest)
+        game["host_only"] = all(s["kind"] == "donor-saves" for s in game["sets"])
+        game["empty"] = not latest
+        game["sets"].sort(key=lambda s: (not s["own"], s["latest"] is None, s["kind"]))
+    ordered = sorted(
+        games.values(),
+        key=lambda g: (g["empty"], g["host_only"], -(_stamp(g["last_change"])), (g["name"] or g["title_id"]).lower()),
+    )
+    return {"games": ordered, "extras": extras}
+
+
+def _activity(store: Store, days: int = 30) -> dict[str, list[int]]:
+    """For each title: how many versions were kept on each of the last `days` days (oldest first)."""
+    from datetime import timedelta
+
+    today = now_utc().astimezone().date()
+    since = iso(now_utc() - timedelta(days=days + 1))
+    counts: dict[str, list[int]] = {}
+    rows = store.db.execute(
+        "SELECT s.title_id, v.captured_at FROM versions v JOIN save_sets s ON s.key = v.set_key "
+        "WHERE v.captured_at >= ? AND s.title_id IS NOT NULL",
+        (since,),
+    )
+    from datetime import datetime
+
+    for title_id, captured in rows:
+        age = (today - datetime.fromisoformat(captured).astimezone().date()).days
+        if 0 <= age < days:
+            counts.setdefault(title_id, [0] * days)[days - 1 - age] += 1
+    return counts
+
+
+def _stamp(text: str | None) -> float:
+    from datetime import datetime
+
+    return datetime.fromisoformat(text).timestamp() if text else 0.0
+
+
+def versions_json(store: Store, cfg: Config, key: str) -> dict:
+    row = store.set_row(key)
+    if row is None:
+        raise LookupError("no such save folder")
+    versions = store.versions(key)
+    kept = why_kept(versions, cfg, now_utc())
+    files = [store.version_files(v.id) for v in versions]
+    items = []
+    for index, version in enumerate(versions):
+        older = files[index + 1] if index + 1 < len(files) else {}
+        changed = sum(1 for rel, ref in files[index].items() if rel not in older or older[rel].sha256 != ref.sha256)
+        changed += sum(1 for rel in older if rel not in files[index])
+        items.append(version_json(version, kept.get(version.id, "expires"), changed))
+    targets = []
+    if row.title_id and OWN_KINDS.match(row.kind):
+        siblings = {r.kind for r in store.sets() if r.title_id == row.title_id and OWN_KINDS.match(r.kind)}
+        for kind in sorted(siblings | {"save", "lfs-save"}):
+            if kind != row.kind and kind.lower() != "saves":
+                targets.append({"kind": kind, "label": kind_label(kind), "exists": kind in siblings})
+    latest_files = files[0] if files else {}
+    return {
+        "set": set_json(store, row),
+        "versions": items,
+        "copy_targets": targets,
+        "users": sorted(known_users(store)),
+        "set_users": sorted(user_folders(list(latest_files))) if PER_USER.match(row.kind) else [],
+    }
+
+
+def version_files_json(store: Store, version_id: int) -> dict:
+    version = store.version(version_id)
+    if version is None:
+        raise LookupError("no such version")
+    files = store.version_files(version_id)
+    older = next((v for v in store.versions(version.set_key) if (v.captured_at, v.id) < (version.captured_at, version.id)), None)
+    before = store.version_files(older.id) if older else {}
+    listing = []
+    for rel, ref in sorted(files.items()):
+        state = "added" if rel not in before else ("changed" if before[rel].sha256 != ref.sha256 else "same")
+        listing.append({"path": rel, "size": ref.size, "state": state if older else "same"})
+    removed = sorted(rel for rel in before if rel not in files)
+    return {"version": version_json(version), "files": listing, "removed": removed, "compared_with": older.label if older else None}
+
+
+def plan_json(plan: WritePlan) -> dict:
+    return {
+        "target": {"key": plan.target.key, "kind": plan.target.kind, "label": kind_label(plan.target.kind), "remote_path": plan.target.remote_path},
+        "source": plan.source_label,
+        "write": plan.write,
+        "same": plan.same,
+        "extra": plan.extra,
+        "backed_up_first": plan.before.label if plan.before and plan.before.status == "new version" else None,
+        "done": plan.done,
+    }
+
+
+_stored: dict[str, tuple[float, int]] = {}
+
+
+def stored_bytes(store: Store, max_age: float = 300) -> int:
+    """The space the stored files take. Adding it up means looking at every file, so the page's
+    frequent status checks get a figure up to five minutes old."""
+    key = str(store.root)
+    at, value = _stored.get(key, (0.0, 0))
+    if time.monotonic() - at > max_age or not at:
+        value = store.stored_bytes()
+        _stored[key] = (time.monotonic(), value)
+    return value
+
+
+def status_json(store: Store, cfg: Config, jobs: Jobs) -> dict:
+    status = store.read_status()
+    last = store.last_good_run()
+    runs = store.runs(1)
+    return {
+        "version": __version__,
+        "host": cfg.host,
+        "state": status.get("state", "unknown"),
+        "protocol": status.get("protocol"),
+        "heartbeat": status.get("heartbeat"),
+        "last_seen_online": status.get("last_seen_online"),
+        "next_sync_in": status.get("next_sync_in"),
+        "last_backup": last,
+        "last_run": runs[0] if runs else None,
+        "last_error": status.get("last_error"),
+        "retention": {
+            "summary": cfg.retention_summary(),
+            "keep_all_days": cfg.keep_all_days,
+            "keep_daily_days": cfg.keep_daily_days,
+            "keep_weekly_weeks": cfg.keep_weekly_weeks,
+            "keep_monthly_months": cfg.keep_monthly_months,
+            "keep_min_versions": cfg.keep_min_versions,
+        },
+        "notifications": {"targets": [t.kind for t in Notifier(cfg).targets], "events": cfg.notify_on, "stale_days": cfg.notify_stale_days},
+        "stored_bytes": stored_bytes(store),
+        "jobs": jobs.running(),
+    }
+
+
+def events_json(store: Store) -> dict:
+    events = store.events(limit=60)
+    return {
+        "events": [
+            {"id": e.id, "at": iso(e.at), "kind": e.kind, "title_id": e.title_id, "set_key": e.set_key, "message": e.message,
+             "data": e.data, "dismissed": e.dismissed, "warning": e.kind in WARNING_KINDS}
+            for e in events
+        ]
+    }
+
+
+# ---------------------------------------------------------------------- the HTTP server
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address: tuple[str, int], cfg: Config, daemon: Any = None):
+        super().__init__(address, Handler)
+        self.cfg = cfg
+        self.daemon = daemon
+        self.jobs = Jobs()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Server
+    server_version = f"nx2-savekeeper/{__version__}"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 (the base class's name)
+        log.debug("web: " + format, *args)
+
+    # ------------------------------------------------------------------ plumbing
+
+    def _authorised(self) -> bool:
+        password = self.server.cfg.web_password
+        if not password:
+            return True
+        header = self.headers.get("Authorization", "")
+        if header.startswith("Basic "):
+            try:
+                _, _, given = base64.b64decode(header[6:]).decode("utf-8").partition(":")
+            except ValueError:
+                given = ""
+            if hmac.compare_digest(given.encode(), password.encode()):
+                return True
+        self.send_response(HTTPStatus.UNAUTHORIZED)
+        self.send_header("WWW-Authenticate", 'Basic realm="nx2-savekeeper", charset="UTF-8"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
+    def _send(self, status: int, body: bytes, content_type: str, headers: dict | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, data: Any, status: int = 200) -> None:
+        self._send(status, json.dumps(data, default=str).encode("utf-8"), "application/json", {"Cache-Control": "no-store"})
+
+    def _error(self, status: int, message: str) -> None:
+        self._json({"error": message}, status)
+
+    def _body(self, limit: int = 1 << 16) -> bytes:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > limit:
+            raise ValueError("too large")
+        return self.rfile.read(length) if length else b""
+
+    def _json_body(self) -> dict:
+        raw = self._body()
+        return json.loads(raw) if raw else {}
+
+    def _store(self) -> Store:
+        return Store(self.server.cfg.data_dir)
+
+    # ------------------------------------------------------------------ routes
+
+    def do_HEAD(self) -> None:
+        self.do_GET()
+
+    def do_GET(self) -> None:
+        if not self._authorised():
+            return
+        url = urllib.parse.urlparse(self.path)
+        path, query = url.path, urllib.parse.parse_qs(url.query)
+        try:
+            if path in STATIC:
+                name, content_type = STATIC[path]
+                body = resources.files("savekeeper.web").joinpath("static", name).read_bytes()
+                self._send(200, body, content_type, {"Cache-Control": "no-cache"})
+            elif path == "/api/status":
+                with self._store() as store:
+                    self._json(status_json(store, self.server.cfg, self.server.jobs))
+            elif path == "/api/games":
+                with self._store() as store:
+                    self._json(games_json(store))
+            elif path == "/api/versions":
+                with self._store() as store:
+                    self._json(versions_json(store, self.server.cfg, query.get("set", [""])[0]))
+            elif match := re.fullmatch(r"/api/versions/(\d+)/files", path):
+                with self._store() as store:
+                    self._json(version_files_json(store, int(match[1])))
+            elif match := re.fullmatch(r"/api/versions/(\d+)/zip", path):
+                self._zip(int(match[1]))
+            elif match := re.fullmatch(r"/api/artwork/([0-9a-f]{16})", path):
+                with self._store() as store:
+                    art = store.artwork(match[1])
+                if art is None:
+                    self._error(404, "no picture")
+                else:
+                    self._send(200, art.read_bytes(), IMAGE_TYPES.get(art.suffix, "application/octet-stream"),
+                               {"Cache-Control": "max-age=86400"})
+            elif path == "/api/events":
+                with self._store() as store:
+                    self._json(events_json(store))
+            elif match := re.fullmatch(r"/api/jobs/(\d+)", path):
+                job = self.server.jobs.get(int(match[1]))
+                self._json(job) if job else self._error(404, "no such job")
+            else:
+                self._error(404, "not found")
+        except LookupError as exc:
+            self._error(404, str(exc))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_POST(self) -> None:
+        if not self._authorised():
+            return
+        path = urllib.parse.urlparse(self.path).path
+        cfg = self.server.cfg
+        try:
+            if path == "/api/backup":
+                job = self.server.jobs.start("backup", lambda: self._run_backup(), title="Back up now")
+                self._json(job, 202)
+            elif path in ("/api/restore", "/api/copy"):
+                body = self._json_body()
+                job = self._start_write(path.rsplit("/", 1)[1], body)
+                self._json(job, 202)
+            elif match := re.fullmatch(r"/api/artwork/([0-9a-f]{16})", path):
+                content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                ext = UPLOAD_TYPES.get(content_type)
+                if ext is None:
+                    self._error(415, "send a JPEG, PNG or WebP picture")
+                    return
+                data = self._body(MAX_UPLOAD)
+                if not data:
+                    self._error(400, "empty picture")
+                    return
+                with self._store() as store:
+                    store.set_artwork("custom", match[1], data, ext)
+                self._json({"ok": True})
+            elif match := re.fullmatch(r"/api/events/(\d+)/dismiss", path):
+                with self._store() as store:
+                    store.dismiss_event(int(match[1]))
+                self._json({"ok": True})
+            elif path == "/api/check":
+                if self.server.daemon is not None:
+                    self.server.daemon.wake.set()
+                self._json({"ok": True})
+            elif path == "/api/notify/test":
+                notifier = Notifier(cfg)
+                if not notifier.configured:
+                    self._error(400, "no NOTIFY_URLS are set")
+                    return
+                errors = notifier.send("test", "nx2-savekeeper", "Test notification: notifications work.")
+                self._json({"ok": not errors, "errors": errors})
+            else:
+                self._error(404, "not found")
+        except ValueError as exc:
+            self._error(400, f"bad request: {exc}")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_DELETE(self) -> None:
+        if not self._authorised():
+            return
+        path = urllib.parse.urlparse(self.path).path
+        if match := re.fullmatch(r"/api/artwork/([0-9a-f]{16})", path):
+            with self._store() as store:
+                store.remove_artwork("custom", match[1])
+            self._json({"ok": True})
+        else:
+            self._error(404, "not found")
+
+    # ------------------------------------------------------------------ actions
+
+    def _run_backup(self) -> dict:
+        cfg = self.server.cfg
+        with Store(cfg.data_dir) as store:
+            outcome = backup(cfg, store, trigger="web", lock_wait=120)
+        return {
+            "summary": outcome.summary(),
+            "new_versions": [{"title": r.title, "kind": r.kind, "label": r.label} for r in outcome.report.new_versions],
+            "warnings": [w.message for w in outcome.warnings],
+        }
+
+    def _start_write(self, action: str, body: dict) -> dict:
+        cfg = self.server.cfg
+        version_id = int(body.get("version_id", 0))
+        apply = bool(body.get("apply"))
+        extra = str(body.get("extra", "keep"))
+        if extra not in EXTRA_MODES:
+            raise ValueError("extra must be keep, rename or delete")
+        to_kind = str(body.get("to_kind") or "")
+        user = body.get("user") or None
+        if action == "copy" and not to_kind:
+            raise ValueError("to_kind is missing")
+
+        def work() -> dict:
+            with Store(cfg.data_dir) as store:
+                version = store.version(version_id)
+                if version is None:
+                    raise RestoreError("no such version")
+                row = store.set_row(version.set_key)
+                if row is None:
+                    raise RestoreError("no such save folder")
+                with DataLock(cfg.data_dir, wait=120), connect(cfg) as remote:
+                    if action == "restore":
+                        plan = restore(cfg, store, remote, row, version, extra=extra, apply=apply)
+                    else:
+                        plan = copy(cfg, store, remote, row, version, to_kind, user=user, extra=extra, apply=apply)
+                if plan.done:
+                    title = store.title_name(row.title_id) if row.title_id else row.remote_path
+                    what = (
+                        f"Restored {title} ({row.kind}) to {version.label}"
+                        if action == "restore"
+                        else f"Copied {title} {row.kind} {version.label} into {plan.target.kind}"
+                    )
+                    store.add_event(action, f"{what}: {len(plan.write)} file(s) written", row.title_id, plan.target.key)
+                return plan_json(plan)
+
+        verb = "Restore" if action == "restore" else "Copy"
+        return self.server.jobs.start(action, work, title=f"{verb} ({'write' if apply else 'preview'})", apply=apply)
+
+    def _zip(self, version_id: int) -> None:
+        with self._store() as store:
+            version = store.version(version_id)
+            if version is None:
+                raise LookupError("no such version")
+            row = store.set_row(version.set_key)
+            title = (store.title_name(row.title_id) if row and row.title_id else None) or (row.title_id if row else "") or "save"
+            name = f"{safe_name(title)} - {row.kind if row else 'save'} - {version.label}.zip"
+            with tempfile.SpooledTemporaryFile(max_size=32 << 20) as buffer:
+                store.write_zip(version, buffer, {"title": title, "title_id": row.title_id if row else None,
+                                                   "folder": row.kind if row else None, "console_path": row.remote_path if row else None})
+                size = buffer.tell()
+                buffer.seek(0)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(size))
+                ascii_name = name.encode("ascii", "replace").decode().replace("?", "_").replace('"', "")
+                self.send_header(
+                    "Content-Disposition",
+                    f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{urllib.parse.quote(name)}",
+                )
+                self.end_headers()
+                while chunk := buffer.read(1 << 20):
+                    self.wfile.write(chunk)
+
+
+def start_web(cfg: Config, daemon: Any = None, host: str = "0.0.0.0") -> Server:
+    server = Server((host, cfg.web_port), cfg, daemon)
+    threading.Thread(target=server.serve_forever, name="web", daemon=True).start()
+    log.info("web interface on port %d%s", server.server_address[1], " (with a password)" if cfg.web_password else "")
+    return server

@@ -1,5 +1,5 @@
 # Settings come from a file named .env next to this one (copy .env.example), or from your shell.
-# Start: docker compose up -d      Logs: docker compose logs -f
+# Start: docker compose up -d      Logs: docker compose logs -f      Web interface: http://<this machine>:8080
 services:
   nx2-savekeeper:
     image: ghcr.io/leanoj/nx2-savekeeper:latest
@@ -7,6 +7,8 @@ services:
     build: .
     container_name: nx2-savekeeper
     restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-8080}:${WEB_PORT:-8080}"
     environment:
       SWITCH_HOST: ${SWITCH_HOST:?set SWITCH_HOST to the console's IP address in .env}
       PROTOCOL: ${PROTOCOL:-auto}
@@ -16,10 +18,18 @@ services:
       TTX_PORT: ${TTX_PORT:-28302}
       POLL_SECONDS: ${POLL_SECONDS:-30}
       RESYNC_MINUTES: ${RESYNC_MINUTES:-15}
-      RETENTION_DAYS: ${RETENTION_DAYS:-30}
+      KEEP_ALL_DAYS: ${KEEP_ALL_DAYS:-7}
+      KEEP_DAILY_DAYS: ${KEEP_DAILY_DAYS:-30}
+      KEEP_WEEKLY_WEEKS: ${KEEP_WEEKLY_WEEKS:-12}
+      KEEP_MONTHLY_MONTHS: ${KEEP_MONTHLY_MONTHS:-12}
       KEEP_MIN_VERSIONS: ${KEEP_MIN_VERSIONS:-3}
       INCLUDE_DONOR_SAVES: ${INCLUDE_DONOR_SAVES:-true}
       EXTRA_PATHS: ${EXTRA_PATHS:-}
+      NOTIFY_URLS: ${NOTIFY_URLS:-}
+      NOTIFY_ON: ${NOTIFY_ON:-warnings,errors,stale}
+      NOTIFY_STALE_DAYS: ${NOTIFY_STALE_DAYS:-7}
+      WEB_PORT: ${WEB_PORT:-8080}
+      WEB_PASSWORD: ${WEB_PASSWORD:-}
       TZ: ${TZ:-Etc/UTC}
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
