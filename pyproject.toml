@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nx2-savekeeper"
-version = "0.2.0"
+version = "0.2.1"
 description = "Versioned backups of the game saves nx2-flow keeps on a Switch 2's SD card, taken whenever the console is reachable over FTP or nx2-flow's Transfer screen."
 readme = "README.md"
 license = { text = "MIT" }

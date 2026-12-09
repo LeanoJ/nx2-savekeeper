@@ -54,10 +54,16 @@ class Daemon:
 
     # ------------------------------------------------------------------ loop
 
+    def stop(self) -> None:
+        """End the loop now: Docker kills a container that is still running 10 seconds after asking."""
+        self.stopping.set()
+        self.wake.set()
+
     def run(self) -> None:
-        for name in ("SIGTERM", "SIGINT"):
-            if hasattr(signal, name):
-                signal.signal(getattr(signal, name), lambda *_: self.stopping.set())
+        if threading.current_thread() is threading.main_thread():
+            for name in ("SIGTERM", "SIGINT"):
+                if hasattr(signal, name):
+                    signal.signal(getattr(signal, name), lambda *_: self.stop())
         cfg = self.cfg
         log.info(
             "nx2-savekeeper %s watching %s (FTP port %d, Transfer port %d, protocol %s); data in %s",

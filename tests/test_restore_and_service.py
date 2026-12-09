@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import pytest
 
@@ -100,6 +102,24 @@ def test_service_waits_while_the_console_is_away(cfg, store, server):
     daemon.tick()
     assert not daemon.online and daemon.status["state"] == "waiting"
     assert daemon.status["last_sync"] is None
+
+
+def test_service_stops_without_waiting_for_the_next_check(cfg, store, server):
+    cfg.poll_seconds = 300
+    cfg.web_port = 0
+    daemon = Daemon(cfg, store)
+    thread = threading.Thread(target=daemon.run)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while daemon.status["state"] != "online" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert daemon.status["state"] == "online"  # backed up, now waiting 300 s for the next check
+    started = time.monotonic()
+    daemon.stop()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert time.monotonic() - started < 5
+    assert store.read_status()["state"] == "stopped"
 
 
 def test_auto_prefers_ftp_and_falls_back_to_the_transfer_screen(console, tmp_path):
