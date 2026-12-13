@@ -99,6 +99,7 @@ function friendly(message) {
 /* ------------------------------------------------------------------ state */
 
 const S = {
+  prefs: { art_style: "covers", show_hosts: false }, // /api/prefs: how the page looks
   games: [],
   extras: [],
   events: [],
@@ -128,20 +129,54 @@ function tint(seed) {
   return `linear-gradient(160deg, hsl(${hue} 62% 52%), hsl(${(hue + 38) % 360} 58% 30%))`;
 }
 
+const squares = () => S.prefs.art_style === "icons";
+
+// The picture to show: one set by hand, then the cover or the icon, whichever the chosen style
+// prefers. Games that have neither get a coloured card with their initials.
+function chosenArt(game) {
+  const art = game.art || {};
+  for (const kind of squares() ? ["custom", "icon", "cover"] : ["custom", "cover", "icon"]) {
+    if (art[kind]) return { kind, url: art[kind] };
+  }
+  return null;
+}
+
+const CASE_RATIO = 0.64; // a game case's width to its height (--case in app.css)
+const ratios = new Map(); // picture URL -> its width / height, once seen
+
 function cover(game) {
   const box = h("div", { class: "case" });
-  if (game.artwork && game.artwork_kind !== "icon") {
-    box.append(h("img", { src: game.artwork, alt: "", loading: "lazy", decoding: "async" }));
-  } else if (game.artwork) {
-    box.classList.add("icon");
-    box.append(
-      h("div", { class: "blur", style: `background-image:url("${game.artwork}")` }),
-      h("img", { src: game.artwork, alt: "", loading: "lazy", decoding: "async" }),
-    );
-  } else {
+  const pick = chosenArt(game);
+  if (!pick) {
     box.classList.add("blank");
     box.style.background = tint(game.title_id || game.name);
     box.append(h("span", {}, initials(game)));
+    return box;
+  }
+  const img = h("img", { src: pick.url, alt: "", loading: "lazy", decoding: "async" });
+  const blur = () => h("div", { class: "blur", style: `background-image:url("${pick.url}")` });
+  if (pick.kind === "icon" && !squares()) {
+    box.classList.add("icon"); // an icon on a case: whole, on a blurred copy of itself
+    box.append(blur(), img);
+    return box;
+  }
+  box.append(img);
+  // A picture much wider or narrower than its place is shown whole, on a blurred copy of itself,
+  // instead of filling the place and losing its edges.
+  const target = squares() ? 1 : CASE_RATIO;
+  const fit = (ratio) => {
+    if (Math.abs(ratio / target - 1) > 0.15 && !box.classList.contains("fit")) {
+      box.classList.add("fit");
+      box.prepend(blur());
+    }
+  };
+  if (ratios.has(pick.url)) fit(ratios.get(pick.url));
+  else {
+    img.addEventListener("load", () => {
+      if (!img.naturalHeight) return;
+      ratios.set(pick.url, img.naturalWidth / img.naturalHeight);
+      fit(ratios.get(pick.url));
+    }, { once: true });
   }
   return box;
 }
@@ -176,16 +211,23 @@ function matches(game) {
 }
 
 function renderShelf() {
-  const games = S.games.filter(matches);
+  // Host games (nx2-flow's copies of the saves of the installed games it borrows) are backed up
+  // like the others, but only shown when the settings say so.
+  const games = S.games.filter((g) => matches(g) && (S.prefs.show_hosts || !g.host_only));
   const main = games.filter((g) => !g.empty && !g.host_only);
   const hosts = games.filter((g) => !g.empty && g.host_only);
   const empty = games.filter((g) => g.empty);
   const extras = S.extras.filter((x) => !S.query || x.remote_path.toLowerCase().includes(S.query));
+  const hiddenHosts = !S.prefs.show_hosts && S.games.some((g) => g.host_only);
 
   const shelf = $("#shelf");
   if (main.length) shelf.replaceChildren(...main.map((g) => card(g)));
   else if (S.query) shelf.replaceChildren(h("p", { class: "first-run" }, `No game matches “${S.query}”.`));
-  else shelf.replaceChildren();
+  else if (hiddenHosts && !hosts.length && !empty.length && !extras.length) {
+    shelf.replaceChildren(
+      h("p", { class: "first-run" }, "So far only host games are backed up. Settings › Show host games shows them."),
+    );
+  } else shelf.replaceChildren();
 
   $("#hosts").replaceChildren(...hosts.map((g) => card(g, true)));
   $("#hosts-wrap").hidden = !hosts.length;
@@ -207,9 +249,10 @@ function renderAlerts() {
 
 function alertCard(event) {
   const game = S.games.find((g) => g.title_id === event.title_id);
+  const thumbUrl = game && game.art && (game.art.custom || game.art.icon || game.art.cover);
   const thumb = game
-    ? game.artwork
-      ? h("img", { src: game.artwork, alt: "" })
+    ? thumbUrl
+      ? h("img", { src: thumbUrl, alt: "" })
       : h("div", { class: "thumb", style: `background:${tint(game.title_id)}` })
     : h("div", { class: "thumb" });
   const actions = h("div", { class: "actions" });
@@ -330,7 +373,8 @@ function closeDrawer(updateUrl = true) {
 function renderDrawerHead(game) {
   $("#d-cover").replaceChildren(cover(game));
   const backdrop = $("#d-backdrop");
-  backdrop.style.background = game.artwork ? `center / cover url("${game.artwork}")` : tint(game.title_id || game.name);
+  const art = chosenArt(game);
+  backdrop.style.background = art ? `center / cover url("${art.url}")` : tint(game.title_id || game.name);
   $("#d-title").textContent = displayName(game);
   const kept = game.sets.reduce((n, s) => n + s.versions, 0);
   $("#d-id").textContent = game.title_id ? `Title ID ${game.title_id}, ${plural(kept, "version")} kept` : plural(kept, "version") + " kept";
@@ -618,6 +662,82 @@ async function resetCover() {
 
 /* ------------------------------------------------------------------ settings and activity */
 
+function setting(title, hint, control) {
+  return h(
+    "div",
+    { class: "setting" },
+    h("div", {}, h("div", { class: "setting-title" }, title), hint ? h("p", { class: "hint" }, hint) : null),
+    control,
+  );
+}
+
+function displaySettings() {
+  const style = h(
+    "div",
+    { class: "segmented", role: "radiogroup", "aria-label": "Pictures" },
+    ...[["covers", "Game cases"], ["icons", "Icons"]].map(([value, label]) =>
+      h(
+        "label",
+        {},
+        h("input", {
+          type: "radio", name: "art_style", value, checked: S.prefs.art_style === value,
+          onchange: () => savePrefs({ art_style: value }),
+        }),
+        h("span", {}, label),
+      ),
+    ),
+  );
+  const hostCount = S.games.filter((g) => g.host_only).length;
+  const hosts = h("input", {
+    type: "checkbox", class: "switch", checked: S.prefs.show_hosts, "aria-label": "Show host games",
+    onchange: (e) => savePrefs({ show_hosts: e.target.checked }),
+  });
+  return [
+    h("h3", { class: "sub" }, "Display"),
+    setting(
+      "Pictures",
+      "Game cases: each game's cover, or its icon where it has none. Icons: square tiles like the console's menu, with the cover where a game has no icon.",
+      style,
+    ),
+    setting(
+      hostCount ? `Show host games (${hostCount})` : "Show host games",
+      "Copies nx2-flow made of the saves of the installed games it borrows to run others. What you play in those games from the console's menu is kept in the console's own memory, not here. They are backed up either way; INCLUDE_DONOR_SAVES=false stops that.",
+      hosts,
+    ),
+  ];
+}
+
+async function savePrefs(changes) {
+  const before = S.prefs;
+  S.prefs = { ...S.prefs, ...changes };
+  applyPrefs();
+  try {
+    S.prefs = await post("/api/prefs", changes);
+  } catch (e) {
+    S.prefs = before;
+    toast(`The setting wasn't saved: ${e.message}`, "bad");
+    if ($("#info").open) openInfo(); // show the settings as they are
+  }
+  applyPrefs();
+}
+
+function applyPrefs() {
+  document.body.classList.toggle("art-icons", squares());
+  renderShelf();
+  renderAlerts();
+  if (S.drawer) {
+    renderDrawerHead(S.drawer);
+    for (const tab of $("#d-tabs").children) tab.setAttribute("aria-selected", String(tab.dataset.key === S.tab));
+  }
+}
+
+async function loadPrefs() {
+  try {
+    S.prefs = await api("/api/prefs");
+  } catch { /* keep the defaults */ }
+  document.body.classList.toggle("art-icons", squares());
+}
+
 async function openInfo() {
   const dialog = $("#info");
   let st = S.status;
@@ -637,7 +757,9 @@ async function openInfo() {
     test.disabled = false;
   });
   const parts = [
-    h("h2", {}, "savekeeper"),
+    h("h2", { tabindex: "-1", autofocus: true }, "Settings"), // focus starts at the top, not on a choice
+    ...displaySettings(),
+    h("h3", { class: "sub" }, "Service"),
     h(
       "dl",
       {},
@@ -657,7 +779,7 @@ async function openInfo() {
     h("div", { class: "row" }, notes.targets.length ? test : null, h("button", { class: "btn ghost", value: "close" }, "Close")),
   ];
   $("#info-inner").replaceChildren(...parts.filter(Boolean));
-  dialog.showModal();
+  if (!dialog.open) dialog.showModal();
 }
 
 /* ------------------------------------------------------------------ toasts */
@@ -802,7 +924,7 @@ function wire() {
 
 async function start() {
   wire();
-  await loadStatus();
+  await Promise.all([loadPrefs(), loadStatus()]);
   try {
     await loadGames();
     await loadEvents();

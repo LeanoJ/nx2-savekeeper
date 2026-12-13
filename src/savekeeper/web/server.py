@@ -38,7 +38,7 @@ from savekeeper.restore import (
     user_folders,
 )
 from savekeeper.retention import why_kept
-from savekeeper.store import IMAGE_TYPES, SetRow, Store, Version, iso, now_utc, safe_name
+from savekeeper.store import ARTWORK_KINDS, IMAGE_TYPES, SetRow, Store, Version, iso, now_utc, safe_name
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +52,15 @@ UPLOAD_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"
 MAX_UPLOAD = 8 << 20
 WARNING_KINDS = ("new-folder", "shrunk", "error", "stale")
 OWN_KINDS = re.compile(r"^(save|saves|lfs-save.*|lfs-saves.*|save-lfs.*)$", re.IGNORECASE)
+# What the page lets you choose about how it looks, with the defaults. They are kept in the
+# database, so every browser shows the same.
+#   art_style   "covers": game cases (a cover, else the icon on a case); "icons": square tiles
+#               (the icon, else the cover)
+#   show_hosts  show the host games (the copies of /nx2/.donor-saves); they are backed up either way
+PREFS: dict[str, tuple[Any, Callable[[Any], bool]]] = {
+    "art_style": ("covers", lambda value: value in ("covers", "icons")),
+    "show_hosts": (False, lambda value: isinstance(value, bool)),
+}
 
 
 def kind_label(kind: str) -> str:
@@ -166,6 +175,11 @@ def games_json(store: Store) -> dict:
         art = store.artwork(title_id)
         game["artwork"] = f"/api/artwork/{title_id}?v={int(art.stat().st_mtime)}" if art else None
         game["artwork_kind"] = art.parent.name if art else None
+        # Every picture there is, so the page can pick by the chosen style.
+        game["art"] = {}
+        for kind in ARTWORK_KINDS:
+            if path := store.artwork_file(kind, title_id):
+                game["art"][kind] = f"/api/artwork/{title_id}?kind={kind}&v={int(path.stat().st_mtime)}"
         latest = [s["latest"] for s in game["sets"] if s["latest"]]
         game["last_change"] = max((v["captured_at"] for v in latest), default=None)
         game["versions"] = sum(s["versions"] for s in game["sets"])
@@ -306,6 +320,22 @@ def status_json(store: Store, cfg: Config, jobs: Jobs) -> dict:
     }
 
 
+def prefs_json(store: Store) -> dict:
+    stored = store.prefs()
+    return {key: stored[key] if key in stored and valid(stored[key]) else default for key, (default, valid) in PREFS.items()}
+
+
+def checked_prefs(body: Any) -> dict:
+    if not isinstance(body, dict):
+        raise ValueError("send the settings as an object")
+    for key, value in body.items():
+        if key not in PREFS:
+            raise ValueError(f"there is no setting {key!r}")
+        if not PREFS[key][1](value):
+            raise ValueError(f"{key} can't be {value!r}")
+    return body
+
+
 def events_json(store: Store) -> dict:
     events = store.events(limit=60)
     return {
@@ -418,8 +448,12 @@ class Handler(BaseHTTPRequestHandler):
             elif match := re.fullmatch(r"/api/versions/(\d+)/zip", path):
                 self._zip(int(match[1]))
             elif match := re.fullmatch(r"/api/artwork/([0-9a-f]{16})", path):
+                kind = query.get("kind", [""])[0]
+                if kind and kind not in ARTWORK_KINDS:
+                    self._error(400, f"kind must be one of {', '.join(ARTWORK_KINDS)}")
+                    return
                 with self._store() as store:
-                    art = store.artwork(match[1])
+                    art = store.artwork_file(kind, match[1]) if kind else store.artwork(match[1])
                 if art is None:
                     self._error(404, "no picture")
                 else:
@@ -428,6 +462,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/events":
                 with self._store() as store:
                     self._json(events_json(store))
+            elif path == "/api/prefs":
+                with self._store() as store:
+                    self._json(prefs_json(store))
             elif match := re.fullmatch(r"/api/jobs/(\d+)", path):
                 job = self.server.jobs.get(int(match[1]))
                 self._json(job) if job else self._error(404, "no such job")
@@ -468,6 +505,11 @@ class Handler(BaseHTTPRequestHandler):
                 with self._store() as store:
                     store.dismiss_event(int(match[1]))
                 self._json({"ok": True})
+            elif path == "/api/prefs":
+                changes = checked_prefs(self._json_body())
+                with self._store() as store:
+                    store.set_prefs(changes)
+                    self._json(prefs_json(store))
             elif path == "/api/check":
                 if self.server.daemon is not None:
                     self.server.daemon.wake.set()

@@ -4,7 +4,8 @@ DATA_DIR/
   current/<Title> [<title id>]/<save folder>/...   the newest copy of each save folder, as plain files
   objects/<ab>/<sha256>.gz                          every file of every kept version, once (gzip)
   artwork/{cover,icon,custom}/<title id>.jpg|png    pictures for the web interface
-  savekeeper.db                                     what was seen, what is kept and what happened
+  savekeeper.db                                     what was seen, what is kept and what happened,
+                                                    and the web interface's display choices
   status.json                                       what the service did last
 
 A version is a list of (path, checksum, size) in the database; its files are the objects with
@@ -86,6 +87,10 @@ CREATE TABLE IF NOT EXISTS events (
     message   TEXT NOT NULL,
     data      TEXT NOT NULL DEFAULT '{}',
     dismissed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS prefs (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS runs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -566,6 +571,18 @@ class Store:
     def remove_artwork(self, kind: str, title_id: str) -> None:
         for ext in IMAGE_TYPES:
             (self.artwork_root / kind / f"{title_id}{ext}").unlink(missing_ok=True)
+
+    # ------------------------------------------------------------------ the web interface's choices
+
+    def prefs(self) -> dict:
+        return {key: json.loads(value) for key, value in self.db.execute("SELECT key, value FROM prefs")}
+
+    def set_prefs(self, values: dict) -> None:
+        self.db.executemany(
+            "INSERT INTO prefs (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [(key, json.dumps(value)) for key, value in values.items()],
+        )
+        self.db.commit()
 
     # ------------------------------------------------------------------ what happened
 

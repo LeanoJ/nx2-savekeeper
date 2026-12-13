@@ -13,7 +13,7 @@ import zipfile
 
 import pytest
 
-from conftest import FOURTH, LFS, OOT, THIRD, USER, free_port, make_config, start_server, touch_later, write
+from conftest import DONOR, FOURTH, LFS, OOT, THIRD, USER, free_port, make_config, start_server, touch_later, write
 from savekeeper.artwork import fetch_artwork
 from savekeeper.backup import backup
 from savekeeper.cli import main
@@ -182,6 +182,42 @@ def test_web_cover_upload(web):
     call(f"{base}/api/artwork/{OOT.lower()}", "DELETE")
     with pytest.raises(urllib.error.HTTPError):
         call(f"{base}/api/artwork/{OOT.lower()}")
+
+
+def test_web_offers_each_kind_of_picture(web, console):
+    cfg, base, ftp = web
+    write(console / "nx2-flow" / "covers" / f"{OOT}.jpg", b"\xff\xd8 oot cover")
+    write(console / "nx2-flow" / "cache" / f"{OOT}.jpg", b"\xff\xd8 oot icon")
+    assert wait(base, call(f"{base}/api/backup", "POST", {}))["state"] == "done"
+    games = {g["title_id"]: g for g in call(f"{base}/api/games")["games"]}
+    art = games[OOT.lower()]["art"]
+    assert set(art) == {"cover", "icon"} and games[OOT.lower()]["artwork_kind"] == "cover"
+    assert call(base + art["icon"]) == b"\xff\xd8 oot icon"
+    assert call(base + art["cover"]) == b"\xff\xd8 oot cover"
+    assert call(f"{base}/api/artwork/{OOT.lower()}") == b"\xff\xd8 oot cover"  # the best one
+    assert games[THIRD.lower()]["art"] == {}
+    with pytest.raises(urllib.error.HTTPError) as error:
+        call(f"{base}/api/artwork/{OOT.lower()}?kind=poster")
+    assert error.value.code == 400
+    with pytest.raises(urllib.error.HTTPError) as error:
+        call(f"{base}/api/artwork/{THIRD.lower()}?kind=icon")
+    assert error.value.code == 404
+
+
+def test_web_display_settings(web):
+    cfg, base, ftp = web
+    assert call(f"{base}/api/prefs") == {"art_style": "covers", "show_hosts": False}
+    assert call(f"{base}/api/prefs", "POST", {"show_hosts": True}) == {"art_style": "covers", "show_hosts": True}
+    assert call(f"{base}/api/prefs", "POST", {"art_style": "icons"}) == {"art_style": "icons", "show_hosts": True}
+    with Store(cfg.data_dir) as store:
+        assert store.prefs() == {"art_style": "icons", "show_hosts": True}
+    for bad in ({"art_style": "posters"}, {"show_hosts": "yes"}, {"theme": "dark"}):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            call(f"{base}/api/prefs", "POST", bad)
+        assert error.value.code == 400
+    assert call(f"{base}/api/prefs") == {"art_style": "icons", "show_hosts": True}
+    games = {g["title_id"]: g for g in call(f"{base}/api/games")["games"]}
+    assert games[DONOR.lower()]["host_only"] and not games[OOT.lower()]["host_only"]
 
 
 def test_web_jobs(web):

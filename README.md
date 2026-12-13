@@ -95,7 +95,7 @@ The files in the backup folder belong to `nobody:users` (PUID 99, PGID 100), lik
 
 The web interface runs inside the container on `WEB_PORT` (default 8080). It shows:
 
-- **Your games as a shelf of covers.** The console's own covers are used. Games without one get their icon, or a coloured card with their initials. Under each cover, a strip of 30 ticks shows on which of the last 30 days the save changed.
+- **Your games as a shelf of covers.** The console's own covers are used. Games without one get their icon, or a coloured card with their initials. A cover that isn't shaped like a game case is shown whole, on a blurred copy of itself, instead of being cut off. Under each cover, a strip of 30 ticks shows on which of the last 30 days the save changed.
 - **A game's versions**, newest first, for each of its save folders. Each version shows how many files changed, and whether it was kept as the day's, week's or month's last.
 
 What you can do from there:
@@ -110,6 +110,11 @@ What you can do from there:
 | **Change cover** | upload a picture, or drop one on the cover. **Use the console's cover** undoes it. |
 
 Restoring and copying are the only actions that write to the console. Their buttons are the red ones.
+
+The settings button (top right) also chooses how the page looks. Your choice is kept in `savekeeper.db`, so every browser shows the same:
+
+- **Pictures:** *Game cases* (covers, as above) or *Icons*: square tiles with each game's icon, like the console's menu, which look more alike when not every game has a cover.
+- **Show host games:** off by default. Host games are the copies nx2-flow makes of the saves of the installed games it borrows to run others (`/nx2/.donor-saves`). Often their names can't be found, and what you play in those games from the console's menu is kept in the console's memory, not in these copies. They are backed up either way; set `INCLUDE_DONOR_SAVES=false` to stop that.
 
 The web interface has no login of its own. Set `WEB_PASSWORD` to ask for a password (any user name works), or keep the port to your own network. Set `WEB_PORT=0` to turn it off.
 
@@ -141,7 +146,7 @@ Set `NOTIFY_URLS` to one or more addresses, separated by commas. The kind of eac
 - **stale:** no backup has succeeded for `NOTIFY_STALE_DAYS` days.
 - **backups:** every backup that kept a new version.
 
-The default is `warnings,errors,stale`. To test, run `savekeeper notify-test`, or use **Send a test notification** under the ⓘ button in the web interface.
+The default is `warnings,errors,stale`. To test, run `savekeeper notify-test`, or use **Send a test notification** under the settings button in the web interface.
 
 In Home Assistant, a webhook trigger in an automation receives the JSON. For example, `{{ trigger.json.message }}` gives the text to pass on to your phone.
 
@@ -190,7 +195,7 @@ data/
     3f/3f9c…e1.gz                    every stored file, once, named by its SHA-256
   artwork/
     cover/  icon/  custom/           pictures for the web interface
-  savekeeper.db                      versions, their files, warnings and runs (SQLite)
+  savekeeper.db                      versions, their files, warnings, runs and the web settings (SQLite)
   status.json                        what the service did last
 ```
 
