@@ -20,8 +20,54 @@ using Files = map<string,string>;
 constexpr size_t limit = 16 << 20;
 const string root = "save:/";
 const string home = "sdmc:/switch/Savekeeper/";
+// Optional line 4 of config.txt: the server's UNSS_PASSWORD (or WEB_PASSWORD) for HTTP Basic auth.
+static string password;
+// For error hints only: the console's own LAN address and the server host from line 1.
+static string consoleIp, serverHost;
 static void require(bool ok, const char* error) {
     if (!ok) throw runtime_error(error);
+}
+static string network(const string& ip) {
+    return ip.substr(0, ip.rfind('.'));
+}
+static bool differentNetworks() {
+    bool literal = !serverHost.empty() && serverHost.find_first_not_of("0123456789.") == string::npos;
+    return literal && !consoleIp.empty() && network(consoleIp) != network(serverHost);
+}
+static string networkHint(CURLcode code, const char* detail) {
+    string text = "Netzwerkfehler " + to_string(int(code)) + ": " + (detail && *detail ? detail : curl_easy_strerror(code));
+    string where = differentNetworks()
+        ? "\n  OLED (" + consoleIp + ") und Server (" + serverHost + ") liegen in verschiedenen Netzen:"
+          "\n  Router/Firewall muss OLED -> Server erlauben (VLAN-Regel)."
+        : "";
+    switch (code) {
+    case CURLE_URL_MALFORMAT:
+    case CURLE_COULDNT_RESOLVE_HOST:
+        return text + "\n  -> Adresse in Zeile 1 der config.txt pruefen, z. B. http://192.168.1.20:8080";
+    case CURLE_COULDNT_CONNECT:
+        return text + "\n  -> Server nicht erreichbar: IP, Port und Container pruefen." + where;
+    case CURLE_OPERATION_TIMEDOUT:
+        return text + "\n  -> Keine Antwort vom Server." + where;
+    default:
+        return text + where;
+    }
+}
+static string httpHint(long status, const string& body) {
+    // The server answers errors as {"error": "..."}.
+    string message;
+    const string key = "\"error\": \"";
+    if (auto start = body.find(key); start != string::npos) {
+        start += key.size();
+        message = body.substr(start, min<size_t>(body.find('"', start) - start, 120));
+    }
+    string text = "HTTP " + to_string(status) + (message.empty() ? "" : ": " + message);
+    if (status == 401)
+        return text + "\n  -> Server hat ein Passwort: als Zeile 4 in config.txt eintragen";
+    if (message == "Console sync disabled")
+        return text + "\n  -> Am Server UNSS_ENABLED=true setzen und Container neu starten";
+    if (status == 503)
+        return text + "\n  -> Sicherung laeuft gerade, gleich nochmal starten";
+    return text + " - Server und Profil pruefen";
 }
 static string hashOf(const string& s) {
     string digest(32, 0);
@@ -89,6 +135,13 @@ static string request(const string& url, const string& data="") {
     list=curl_slist_append(list,"Expect:");
     unique_ptr<curl_slist,decltype(&curl_slist_free_all)> headers(list,curl_slist_free_all);
     string result;
+    char error[CURL_ERROR_SIZE]{};
+    curl_easy_setopt(h,CURLOPT_ERRORBUFFER,error);
+    if(!password.empty()) {
+        curl_easy_setopt(h,CURLOPT_HTTPAUTH,long(CURLAUTH_BASIC));
+        curl_easy_setopt(h,CURLOPT_USERNAME,"oled");
+        curl_easy_setopt(h,CURLOPT_PASSWORD,password.c_str());
+    }
     curl_easy_setopt(h,CURLOPT_URL,url.c_str());
     curl_easy_setopt(h,CURLOPT_HTTPHEADER,list);
     curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,receive);
@@ -100,10 +153,11 @@ static string request(const string& url, const string& data="") {
         curl_easy_setopt(h,CURLOPT_POSTFIELDS,data.data());
         curl_easy_setopt(h,CURLOPT_POSTFIELDSIZE,long(data.size()));
     }
-    require(curl_easy_perform(h)==CURLE_OK,"Netzwerkfehler");
+    CURLcode code=curl_easy_perform(h);
+    if (code!=CURLE_OK) throw runtime_error(networkHint(code,error));
     long status=0;
     curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status);
-    if (status!=200) throw runtime_error("HTTP "+to_string(status)+" - Server und Profil pruefen");
+    if (status!=200) throw runtime_error(httpHint(status,result));
     return result;
 }
 static void scan(Files& files,size_t& total,const string& prefix="",int depth=0) {
@@ -220,13 +274,25 @@ static void run() {
     bool running=true;
     require(R_SUCCEEDED(nsIsAnyApplicationRunning(&running)) && !running,"Alle Spiele schliessen und aus dem Album starten");
     ifstream cfg(home+"config.txt");
+    require(bool(cfg),"config.txt fehlt in sdmc:/switch/Savekeeper/");
     string url,player,uidHex;
-    auto readLine=[&](string& s){
-        require(bool(getline(cfg,s)),"config.txt fehlt oder unvollstaendig");
-        if(s.ends_with('\r')) s.pop_back();
+    // Editors on Windows like to add a BOM, CRLF or stray blanks: accept them instead of failing.
+    auto readLine=[&](string& s,bool needed){
+        if(!getline(cfg,s)) {require(!needed,"config.txt unvollstaendig (3 Zeilen noetig)"); s.clear(); return;}
+        if(s.starts_with("\xEF\xBB\xBF")) s.erase(0,3);
+        while(!s.empty() && (s.back()=='\r' || s.back()==' ' || s.back()=='\t')) s.pop_back();
+        while(!s.empty() && (s.front()==' ' || s.front()=='\t')) s.erase(0,1);
     };
-    readLine(url); readLine(player); readLine(uidHex);
-    require(url.starts_with("http://") && !url.ends_with('/') && !player.empty() && validHex(uidHex,32),"Konfiguration pruefen");
+    readLine(url,true); readLine(player,true); readLine(uidHex,true); readLine(password,false);
+    while(url.ends_with('/')) url.pop_back();
+    transform(uidHex.begin(),uidHex.end(),uidHex.begin(),[](unsigned char c){return char(tolower(c));});
+    require(url.starts_with("http://"),"config.txt Zeile 1: Adresse muss mit http:// beginnen");
+    require(!player.empty(),"config.txt Zeile 2: OLED-Profilname fehlt");
+    require(validHex(uidHex,32),"config.txt Zeile 3: Benutzer-ID braucht 32 Zeichen 0-9/a-f");
+    serverHost=url.substr(7,url.find_first_of(":/",7)-7);
+    printf("Server:  %s\nKonsole: %s\n\n",url.c_str(),
+        consoleIp.empty() ? "keine IP-Adresse - WLAN/Flugmodus pruefen" : consoleIp.c_str());
+    consoleUpdate(nullptr);
     AccountUid users[ACC_USER_LIST_SIZE]{},uid{};
     s32 count=0;
     require(R_SUCCEEDED(accountListAllUsers(users,ACC_USER_LIST_SIZE,&count)),"Konten nicht lesbar");
@@ -265,9 +331,10 @@ static void run() {
     }
     istringstream list(request(route));
     string title;
-    int total=0;
+    int total=0,offered=0;
     while(getline(list,title)) {
         require(validHex(title,16),"Serverantwort ungueltig");
+        offered++;
         if(!installed.count(title)) continue;
         if(!appletMainLoop()) return;
         total++;
@@ -281,14 +348,29 @@ static void run() {
         } catch(const exception& e) {printf("%s\n",e.what());}
         consoleUpdate(nullptr);
     }
-    printf("\n%d installierte Spiele mit passendem Speicherplatz.\n",total);
+    printf("\nVerbindung ok. Server bietet %d Spiele fuer diese Benutzer-ID an.\n",offered);
+    if(!offered)
+        printf("  -> Benutzer-ID (Zeile 3) und letzte NX2-Flow-Sicherung pruefen.\n");
+    printf("%d davon sind auf der OLED installiert.\n",total);
+}
+static string currentIp() {
+    // Same source as gethostid(): the address in network byte order, 0 without a connection.
+    u32 ip=0;
+    if(R_FAILED(nifmGetCurrentIpAddress(&ip)) || !ip) return "";
+    char text[16];
+    snprintf(text,sizeof(text),"%u.%u.%u.%u",ip&0xff,(ip>>8)&0xff,(ip>>16)&0xff,ip>>24);
+    return text;
 }
 int main() {
     consoleInit(nullptr);
     padConfigureInput(1,HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
-    printf("Savekeeper OLED 0.3.1\n\n");
+    printf("Savekeeper OLED 0.3.2\n\n");
+    if(R_SUCCEEDED(nifmInitialize(NifmServiceType_User))) {
+        consoleIp=currentIp();
+        nifmExit();
+    }
     bool sockets=R_SUCCEEDED(socketInitializeDefault());
     bool accounts=R_SUCCEEDED(accountInitialize(AccountServiceType_Administrator));
     bool ns=R_SUCCEEDED(nsInitialize());
