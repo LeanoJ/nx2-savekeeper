@@ -141,7 +141,7 @@ def _read(store: Store, archive: BinaryIO, jksv: bool) -> Files:
     return files
 
 
-def ingest(store: Store, who: tuple[str, str], key: str, archive: BinaryIO, *, jksv: bool = False) -> None:
+def ingest(store: Store, who: tuple[str, str], key: str, archive: BinaryIO, *, jksv: bool = False, keeper: bool = False) -> None:
     if not store.db.execute(
         "SELECT 1 FROM oled_tickets WHERE id=? AND player=? AND title=? AND issued>=?",
         (key, *who, time.time() - 900),
@@ -155,7 +155,7 @@ def ingest(store: Store, who: tuple[str, str], key: str, archive: BinaryIO, *, j
         store.db.execute("DELETE FROM oled_tickets WHERE id=?", (key,))
         store.db.execute(
             "INSERT INTO oled_versions(id,player,title,captured,source,digest) VALUES(?,?,?,?,?,?)",
-            (key, *who, iso(now_utc()), "JKSV" if jksv else "uNSS", digest(scope(files, "saves/"))),
+            (key, *who, iso(now_utc()), "Keeper" if keeper else "JKSV" if jksv else "uNSS", digest(scope(files, "saves/"))),
         )
         store.db.executemany(
             "INSERT INTO oled_files VALUES(?,?,?,?)", [(key, p, f.sha256, f.size) for p, f in files.items()]

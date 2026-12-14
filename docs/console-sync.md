@@ -1,5 +1,7 @@
 # Spielstände zwischen OLED und Switch 2
 
+Für eine neu installierte OLED-Version mit leerem Spielstand kannst du ab Version 0.3.1 direkt [Savekeeper OLED](../oled/README.md) öffnen. Die folgenden Schritte mit JKSV und uNSS beschreiben den separaten manuellen Weg.
+
 Savekeeper kann im Heimnetz die Serverrolle für [uNX Save Sync (uNSS)](https://github.com/prodeveloper0/uNSS) übernehmen. Ein separater uNSS-Server und FTP auf der OLED sind dafür nicht erforderlich. Der Abgleich betrifft Spielstände. Die Spiele müssen auf beiden Geräten bereits laufen.
 
 ## Vor dem ersten Test

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import os
 import socket
 import threading
@@ -187,3 +188,25 @@ def web(console, tmp_path):
                 server.shutdown()
     finally:
         ftp.stop()
+
+
+@pytest.fixture
+def client(tmp_path):
+    cfg = Config(data_dir=tmp_path / "web", web_port=0, unss_enabled=True)
+    cfg.data_dir.mkdir(exist_ok=True)
+    server = start_web(cfg, host="127.0.0.1")
+
+    def request(method, url, body=None, headers=None, status=200):
+        with_connection = http.client.HTTPConnection(*server.server_address, timeout=10)
+        try:
+            with_connection.request(method, url, body, headers or {})
+            response = with_connection.getresponse()
+            raw = response.read()
+            assert response.status == status, (url, raw)
+            return raw
+        finally:
+            with_connection.close()
+
+    yield cfg, request
+    server.shutdown()
+    server.server_close()

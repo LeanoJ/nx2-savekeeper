@@ -288,7 +288,8 @@ def automatic_transfer(store: Store, cfg: Config, who: Who, direction: str) -> s
     if not c.auto or c.state != direction or not c.base or c.offer == c.token:
         return None
     source = store.db.execute("SELECT source FROM oled_versions WHERE id=?", (c.oled_id,)).fetchone()
-    if not source or source[0] != "uNSS":
+    # Keeper imports from Switch 2 in-app. It never needs a legacy BCAT pull.
+    if not source or not (source[0] == "uNSS" or (source[0] == "Keeper" and direction == "oled")):
         return None
     src, dst = (c.oled, c.switch) if direction == "oled" else (c.switch, c.oled)
     if src.keys() != dst.keys() or any(src[p].size * 2 < dst[p].size for p in dst):

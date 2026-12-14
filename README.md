@@ -1,5 +1,7 @@
 # nx2-savekeeper
 
+[Savekeeper OLED](oled/README.md) can populate an empty account save from a matching Switch 2 backup when you launch the app. No prior JKSV export or uNSS push is needed.
+
 Versioned backups of the game saves that [nx2-flow](https://github.com/Olmectron/nx2-flow) keeps on a Switch 2's SD card.
 
 A small Docker container, made for Unraid and just as happy with Docker Compose, watches for the console on your network. Whenever the console's FTP server or nx2-flow's Transfer screen can be reached, it backs up every save folder. If a folder's contents changed since the last backup, the new state is kept as a version.

@@ -11,6 +11,7 @@ from savekeeper import bridge, unss
 from savekeeper.lock import Busy, DataLock
 from savekeeper.notify import Notifier
 from savekeeper.restore import RestoreError
+from savekeeper.web import keeper
 
 ROUTE = re.compile(r"/users/([^/]+)/saves(?:/([0-9a-fA-F]{16})/revisions(?:/([a-f0-9]{32,64}|latest)(/data)?)?)?")
 
@@ -69,7 +70,9 @@ def handle(handler, url) -> None:
         handler._error(404, "Console sync disabled")
         return
     try:
-        if url.path.startswith("/users/"):
+        if match := keeper.ROUTE.fullmatch(url.path):
+            keeper.handle(handler, match)
+        elif url.path.startswith("/users/"):
             if handler.headers.get("Origin"):
                 raise ValueError("Use the uNSS client")
             client(handler, url.path)

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import http.client
 import io
 import json
 import time
@@ -12,12 +11,10 @@ from conftest import LFS, USER, write
 
 from savekeeper import bridge, unss
 from savekeeper.backup import backup
-from savekeeper.config import Config
 from savekeeper.remote import RemoteError
 from savekeeper.remote.ttx import TtxRemote
 from savekeeper.restore import RestoreError
 from savekeeper.store import Store
-from savekeeper.web.server import start_web
 
 TITLE = LFS.lower()
 WHO = ("Anna", TITLE)
@@ -41,28 +38,6 @@ def push(store, fields, who=WHO, jksv=False):
     unss.ingest(store, who, key, io.BytesIO(archive(data)), jksv=jksv)
     bridge.refresh(store, who)
     return key
-
-
-@pytest.fixture
-def client(tmp_path):
-    cfg = Config(data_dir=tmp_path / "web", web_port=0, unss_enabled=True)
-    cfg.data_dir.mkdir(exist_ok=True)
-    server = start_web(cfg, host="127.0.0.1")
-
-    def request(method, url, body=None, headers=None, status=200):
-        with_connection = http.client.HTTPConnection(*server.server_address, timeout=10)
-        try:
-            with_connection.request(method, url, body, headers or {})
-            response = with_connection.getresponse()
-            raw = response.read()
-            assert response.status == status, (url, raw)
-            return raw
-        finally:
-            with_connection.close()
-
-    yield cfg, request
-    server.shutdown()
-    server.server_close()
 
 
 def test_http_chunked_ticket_isolation_and_export(client):

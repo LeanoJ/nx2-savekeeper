@@ -123,14 +123,14 @@
         if (["initial", "conflict", "oled"].includes(l.state)) actions.push(button(t("syncToSwitch"), () => transfer(item, false)));
         if (["initial", "conflict", "switch"].includes(l.state)) {
           if (v.source === "uNSS") actions.push(button(t("syncToOled"), () => transfer(item, true)));
-          else status += t("syncPushHint");
+          else status += t(v.source === "Keeper" ? "keeperPullHint" : "syncPushHint");
         }
       }
       if (l.auto || l.state === "equal") {
         actions.push(button(l.auto ? t("syncAutoOn") : t("syncEnableAuto"), () => modal(l.auto ? t("syncAutoOffTitle") : t("syncAutoOnTitle"), [
           h("strong", {}, nameOf(item)), h("code", {}, l.key + "/" + l.prefix),
           h("p", {}, l.auto ? t("syncAutoOffHint") :
-            t("syncAutoHint")),
+            t(v.source === "Keeper" ? "keeperAutoHint" : "syncAutoHint")),
         ], l.auto ? t("syncDisable") : t("syncEnableSlot"), () => act(item, "auto", {enable: !l.auto, confirm: true}), !l.auto)));
       }
       actions.push(button(t("syncUnlink"), () => modal(t("syncUnlinkTitle"), [h("p", {}, nameOf(item) + t("syncUnlinkHint"))],
