@@ -34,6 +34,27 @@ from typing import BinaryIO
 log = logging.getLogger(__name__)
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS oled_tickets (
+    id TEXT PRIMARY KEY, player TEXT NOT NULL, title TEXT NOT NULL, issued INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oled_versions (
+    seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, player TEXT NOT NULL, title TEXT NOT NULL,
+    captured TEXT NOT NULL, source TEXT NOT NULL, digest TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS oled_latest ON oled_versions(player, title, seq);
+CREATE TABLE IF NOT EXISTS oled_files (
+    revision TEXT NOT NULL, path TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
+    PRIMARY KEY (revision, path)
+);
+CREATE TABLE IF NOT EXISTS console_links (
+    player TEXT NOT NULL, title TEXT NOT NULL, set_key TEXT NOT NULL, prefix TEXT NOT NULL,
+    base TEXT, offer TEXT, expires INTEGER, delivered INTEGER, state TEXT,
+    PRIMARY KEY (player, title), UNIQUE(set_key, prefix COLLATE NOCASE)
+);
+CREATE TABLE IF NOT EXISTS link_options (
+    player TEXT NOT NULL, title TEXT NOT NULL, auto INTEGER DEFAULT 0, missing INTEGER DEFAULT 0,
+    PRIMARY KEY (player, title)
+);
 CREATE TABLE IF NOT EXISTS titles (
     title_id   TEXT PRIMARY KEY,
     name       TEXT,
@@ -393,6 +414,7 @@ class Store:
     def collect_garbage(self) -> tuple[int, int]:
         """Delete objects no kept version uses. Returns (objects, bytes) removed."""
         used = {row[0] for row in self.db.execute("SELECT DISTINCT sha256 FROM version_files")}
+        used.update(row[0] for row in self.db.execute("SELECT DISTINCT sha256 FROM oled_files"))
         removed = freed = 0
         stale = time.time() - 3600
         for path in self.objects_root.glob("*/*"):

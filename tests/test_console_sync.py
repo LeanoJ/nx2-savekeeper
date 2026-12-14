@@ -1,0 +1,348 @@
+from __future__ import annotations
+
+import base64
+import http.client
+import io
+import json
+import time
+import zipfile
+
+import pytest
+from conftest import LFS, USER, write
+
+from savekeeper import bridge, unss
+from savekeeper.backup import backup
+from savekeeper.config import Config
+from savekeeper.remote import RemoteError
+from savekeeper.remote.ttx import TtxRemote
+from savekeeper.restore import RestoreError
+from savekeeper.store import Store
+from savekeeper.web.server import start_web
+
+TITLE = LFS.lower()
+WHO = ("Anna", TITLE)
+KEY = TITLE + "/lfs-save"
+URL = f"/users/Anna/saves/{TITLE}/revisions"
+ROOT = "/api/console-sync"
+HEADERS = {"X-Savekeeper": "sync"}
+
+
+def archive(files):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for path, data in files.items():
+            z.writestr(path, data)
+    return out.getvalue()
+
+
+def push(store, fields, who=WHO, jksv=False):
+    key = unss.issue(store, who)
+    data = fields if jksv else {"saves/" + k: v for k, v in fields.items()}
+    unss.ingest(store, who, key, io.BytesIO(archive(data)), jksv=jksv)
+    bridge.refresh(store, who)
+    return key
+
+
+@pytest.fixture
+def client(tmp_path):
+    cfg = Config(data_dir=tmp_path / "web", web_port=0, unss_enabled=True)
+    cfg.data_dir.mkdir(exist_ok=True)
+    server = start_web(cfg, host="127.0.0.1")
+
+    def request(method, url, body=None, headers=None, status=200):
+        with_connection = http.client.HTTPConnection(*server.server_address, timeout=10)
+        try:
+            with_connection.request(method, url, body, headers or {})
+            response = with_connection.getresponse()
+            raw = response.read()
+            assert response.status == status, (url, raw)
+            return raw
+        finally:
+            with_connection.close()
+
+    yield cfg, request
+    server.shutdown()
+    server.server_close()
+
+
+def test_http_chunked_ticket_isolation_and_export(client):
+    cfg, http = client
+    assert http("GET", "/users/Anna/saves") == b""
+    key = http("POST", URL, iter([])).decode()
+    data = archive({"saves/first.dat": b"abc", "bcat/info": b"private"})
+    path = URL + "/" + key
+    http("POST", path.replace("Anna", "Bob"), data, status=404)
+    http("POST", path, b"partial", status=400)
+    assert http("POST", path, iter([data[:12], data[12:]]), {"Expect": "100-continue"}) == key.encode()
+    http("POST", path, data, status=404)
+    http("GET", URL, status=404)
+    http("GET", path + "/data", status=404)
+    http("GET", URL + "/latest/data", status=404)
+    with zipfile.ZipFile(io.BytesIO(http("GET", ROOT + "/" + key + ".zip"))) as z:
+        assert z.namelist() == ["first.dat"]
+        assert z.read("first.dat") == b"abc"
+    with zipfile.ZipFile(io.BytesIO(http("GET", ROOT + "/" + key + ".sar"))) as z:
+        assert z.read("bcat/info") == b"private"
+    with Store(cfg.data_dir) as store:
+        store.collect_garbage()
+        assert store.blob_bytes(unss.revision_files(store, key)["saves/first.dat"].sha256) == b"abc"
+
+
+def test_api_is_opt_in_and_passwords_are_separate(client):
+    cfg, http = client
+    cfg.unss_enabled = False
+    http("POST", URL, status=404)
+    cfg.unss_enabled = True
+    cfg.web_password = "admin"
+    cfg.unss_password = "client"
+    hdr = {"Authorization": "Basic " + base64.b64encode(b"switch:client").decode()}
+    http("POST", URL, status=401)
+    http("POST", URL, headers=hdr)
+    http("GET", ROOT, headers=hdr, status=401)
+    http("GET", "/api/games", headers=hdr, status=401)
+
+
+def test_jksv_http_and_client_profile_separation(client):
+    _cfg, http = client
+    url = ROOT + "/import?player=Ana&title=" + LFS
+    data = archive({"sub/slot": b"jksv"})
+    http("POST", url, data, status=400)
+    http("POST", url, data, HEADERS)
+    key = http("POST", URL).decode()
+    http("POST", URL + "/" + key, archive({"saves/map": b"oled"}))
+    assert [(i["player"], i["history"][0]["source"]) for i in json.loads(http("GET", ROOT))["items"]] == [
+        ("Ana", "JKSV"),
+        ("Anna", "uNSS"),
+    ]
+    assert b"console-sync" in http("GET", "/")
+    assert b"Link slot" in http("GET", "/console-sync.js")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {},
+        {"bcat/info": b"only"},
+        {"saves/file": b""},
+        {"saves/../escape": b"x"},
+        {"saves/one": b"a", "saves/ONE": b"b"},
+        {"saves/dir": b"a", "saves/dir/file": b"b"},
+        {"saves/data.ttpart": b"x"},
+        {"saves//abs": b"x"},
+        {"saves/file\n": b"x"},
+    ],
+)
+def test_bad_archive_never_becomes_current(tmp_path, bad):
+    with Store(tmp_path) as store:
+        old = push(store, {"good": b"good"})
+        with pytest.raises(ValueError):
+            unss.ingest(store, WHO, unss.issue(store, WHO), io.BytesIO(archive(bad)))
+        assert unss.latest(store, WHO) == old
+
+
+def command(store, action, **opts):
+    return {"action": action, "token": bridge.compare(store, WHO).token, "confirm": True, **opts}
+
+
+def test_backslash_entry_on_all_platforms(tmp_path):
+    # ZipFile.writestr normalizes backslashes on Windows. Inject the exact wire name.
+    raw = archive({"saves/a_b": b"x"}).replace(b"saves/a_b", b"saves/a\\b")
+    with Store(tmp_path) as store, pytest.raises(ValueError):
+        unss.ingest(store, WHO, unss.issue(store, WHO), io.BytesIO(raw))
+
+
+def test_full_roundtrip_and_conflicts(cfg, store, server, console):
+    cfg.unss_enabled = True
+    other = write(console / "nx2-flow" / LFS / "lfs-save" / ("b" * 32) / "other", b"do not touch")
+    backup(cfg, store)
+    payload = archive({"saves/0/progress.sav": b"oled", "bcat/news": b"stay on oled"})
+    unss.ingest(store, WHO, unss.issue(store, WHO), io.BytesIO(payload))
+    bridge.pair(store, WHO, KEY, USER + "/")
+    assert bridge.compare(store, WHO).state == "initial"
+    with pytest.raises(ValueError):
+        bridge.act(store, cfg, WHO, command(store, "to-switch"))
+    assert not server.writes()
+    bridge.act(store, cfg, WHO, command(store, "to-switch", resolve=True))
+    assert bridge.compare(store, WHO).state == "equal"
+    root = console / "nx2-flow" / LFS / "lfs-save" / USER
+    assert other.read_bytes() == b"do not touch"
+    assert not (root / "caption.sav").exists()
+    assert not (root / "bcat").exists()
+    assert (root / "0/progress.sav").read_bytes() == b"oled"
+    assert len(store.versions(KEY)) == 2
+    write(root / "0/progress.sav", b"switch2")
+    backup(cfg, store, force_fetch=True)
+    assert bridge.compare(store, WHO).state == "switch"
+    bridge.act(store, cfg, WHO, command(store, "to-oled"))
+    rid = bridge.offer_id(store, WHO)
+    out = io.BytesIO()
+    bridge.download(store, WHO, rid, out, True)
+    with zipfile.ZipFile(out) as z:
+        assert z.read("bcat/news") == b"stay on oled"
+        assert z.read("saves/0/progress.sav") == b"switch2"
+        assert len(z.namelist()) == 2
+    with pytest.raises(LookupError):
+        bridge.offer_id(store, WHO)
+    assert bridge.compare(store, WHO).state == "switch"
+    unss.ingest(store, WHO, unss.issue(store, WHO), out)
+    bridge.refresh(store, WHO)
+    assert bridge.compare(store, WHO).state == "equal"
+    push(store, {"0/progress.sav": b"oled again"})
+    assert bridge.compare(store, WHO).state == "oled"
+    stale = command(store, "to-switch")
+    write(root / "0/progress.sav", b"independent")
+    with pytest.raises(RestoreError):
+        bridge.act(store, cfg, WHO, stale)
+    assert (root / "0/progress.sav").read_bytes() == b"independent"
+    assert bridge.compare(store, WHO).state == "conflict"
+    with pytest.raises(ValueError):
+        bridge.act(store, cfg, WHO, stale)
+    with pytest.raises(ValueError):
+        bridge.act(store, cfg, WHO, command(store, "to-oled"))
+
+
+def test_slots_and_duplicate_mapping(cfg, store, console):
+    cfg.n_launcher = True
+    write(console / "nx2-flow" / LFS / "lfs-saves" / "slot1" / USER / "p", b"one")
+    write(console / "switch/n-launcher" / LFS / "lfs-save" / USER / "p", b"two")
+    backup(cfg, store)
+    for name in ("Anna", "Bob"):
+        push(store, {"p": b"one"}, (name, TITLE))
+    slots = {i["label"] for i in bridge.targets(store, TITLE)}
+    assert f"lfs-saves/slot1/{USER}/" in slots
+    assert f"n-launcher-lfs-save/{USER}/" in slots
+    bridge.pair(store, WHO, TITLE + "/lfs-saves", f"slot1/{USER}/")
+    assert bridge.compare(store, WHO).state == "equal"
+    with pytest.raises(ValueError):
+        bridge.pair(store, ("Bob", TITLE), TITLE + "/lfs-saves", f"slot1/{USER}/")
+    with pytest.raises(ValueError):
+        bridge.pair(store, ("Bob", TITLE), KEY, "../")
+    bridge.pair(store, ("Bob", TITLE), TITLE + "/n-launcher-lfs-save", USER + "/")
+    assert bridge.compare(store, ("Bob", TITLE)).state == "initial"
+
+
+def test_http_release_once_and_expiry(client, console):
+    cfg, http = client
+    from conftest import make_config, start_server
+
+    server = start_server("ttx", console)
+    try:
+        with Store(cfg.data_dir) as store:
+            backup(make_config(server, cfg.data_dir), store)
+        key = http("POST", URL).decode()
+        http("POST", URL + "/" + key, archive({"saves/file": b"valid"}))
+
+        def job(action, **extra):
+            raw = json.dumps({"player": WHO[0], "title": TITLE, "action": action, **extra}).encode()
+            j = json.loads(http("POST", ROOT, raw, HEADERS, 202))
+            for _ in range(100):
+                if j["state"] != "running":
+                    break
+                time.sleep(0.02)
+                j = json.loads(http("GET", "/api/jobs/" + str(j["id"])))
+            assert j["state"] == "done", j
+
+        job("pair", key=KEY, prefix=USER + "/")
+        token = json.loads(http("GET", ROOT))["items"][0]["link"]["token"]
+        job("to-oled", token=token, confirm=True, resolve=True)
+        assert http("GET", URL) == token.encode()
+        with Store(cfg.data_dir) as store, store.db:
+            store.db.execute("UPDATE console_links SET expires=0")
+        http("GET", URL + "/latest/data", status=404)
+        job("to-oled", token=token, confirm=True, resolve=True)
+        assert http("GET", "/users/Anna/saves") == f"{TITLE}|{token}".encode()
+        http("GET", URL.replace("Anna", "Bob") + "/" + token + "/data", status=404)
+        assert zipfile.is_zipfile(io.BytesIO(http("GET", URL + "/" + token + "/data")))
+        http("GET", URL, status=404)
+    finally:
+        server.stop()
+
+
+def test_auto_only_for_linked_equal_baseline_and_foreground_transfer(cfg, store, console, server):
+    cfg.unss_enabled = True
+    root = console / "nx2-flow" / LFS / "lfs-save" / USER
+    backup(cfg, store)
+    push(store, {"0/progress.sav": b"progress-1" * 50, "caption.sav": b"caption"})
+    bridge.pair(store, WHO, KEY, USER + "/")
+    assert bridge.compare(store, WHO).state == "equal"
+    bridge.act(store, cfg, WHO, command(store, "auto", enable=True))
+    push(store, {"0/progress.sav": b"progress-2" * 50, "caption.sav": b"caption"})
+    assert not server.writes()
+    backup(cfg, store)
+    if server.protocol == "ttx":
+        assert bridge.compare(store, WHO).state == "equal"
+        assert (root / "0/progress.sav").read_bytes() == b"progress-2" * 50
+    else:
+        assert bridge.compare(store, WHO).state == "oled"
+        assert not server.writes()
+        bridge.act(store, cfg, WHO, command(store, "to-switch"))
+    write(root / "0/progress.sav", b"progress-3" * 50)
+    backup(cfg, store)
+    assert bridge.compare(store, WHO).state == "switch"
+    if server.protocol != "ttx":
+        with pytest.raises(LookupError):
+            bridge.offer_id(store, WHO)
+        bridge.act(store, cfg, WHO, command(store, "to-oled"))
+    assert bridge.offer_id(store, WHO)
+    bridge.act(store, cfg, WHO, command(store, "cancel"))
+    backup(cfg, store)
+    with pytest.raises(LookupError):
+        bridge.offer_id(store, WHO)
+    push(store, {"0/progress.sav": b"progress-4" * 50, "caption.sav": b"caption"})
+    backup(cfg, store)
+    assert bridge.compare(store, WHO).state == "conflict"
+    with pytest.raises(LookupError):
+        bridge.offer_id(store, WHO)
+    assert (root / "0/progress.sav").read_bytes() == b"progress-3" * 50
+
+
+def test_missing_folder_and_shrink_block_automatic_transfer(cfg, store, console, server):
+    cfg.unss_enabled = True
+    root = console / "nx2-flow" / LFS / "lfs-save"
+    backup(cfg, store)
+    push(store, {"0/progress.sav": b"progress-1" * 50, "caption.sav": b"caption"})
+    bridge.pair(store, WHO, KEY, USER + "/")
+    bridge.act(store, cfg, WHO, command(store, "auto", enable=True))
+    push(store, {"0/progress.sav": b"x", "caption.sav": b"caption"})
+    backup(cfg, store)
+    assert not server.writes()
+    root.rename(root.with_name("not-present"))
+    backup(cfg, store)
+    c = bridge.compare(store, WHO)
+    assert not c.auto and c.state == "missing"
+    assert not server.writes()
+
+
+def test_interrupted_automatic_write_keeps_recovery_copy_and_disables_auto(tmp_path, console, monkeypatch):
+    from conftest import make_config, start_server
+
+    server = start_server("ttx", console)
+    cfg = make_config(server, tmp_path / "data")
+    cfg.unss_enabled = True
+    try:
+        with Store(cfg.data_dir) as store:
+            backup(cfg, store)
+            push(store, {"0/progress.sav": b"progress-1" * 50, "caption.sav": b"caption"})
+            bridge.pair(store, WHO, KEY, USER + "/")
+            bridge.act(store, cfg, WHO, command(store, "auto", enable=True))
+            push(store, {"0/progress.sav": b"progress-2" * 50, "caption.sav": b"changed"})
+            old = store.latest_version(KEY)
+            original = TtxRemote.upload
+
+            def interrupted(self, source, size, path):
+                if path.endswith("caption.sav"):
+                    raise RemoteError("transfer interrupted")
+                return original(self, source, size, path)
+
+            monkeypatch.setattr(TtxRemote, "upload", interrupted)
+            backup(cfg, store)
+            assert not bridge.compare(store, WHO).auto
+            ref = store.version_files(old.id)[USER + "/0/progress.sav"]
+            assert store.blob_bytes(ref.sha256) == b"progress-1" * 50
+            assert any("interrupted" in e.message for e in store.events())
+            before = len(server.writes())
+            backup(cfg, store)
+            assert len(server.writes()) == before
+            assert bridge.compare(store, WHO).state == "conflict"
+    finally:
+        server.stop()

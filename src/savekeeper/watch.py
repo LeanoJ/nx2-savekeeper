@@ -32,7 +32,8 @@ def detect(store: Store, report: SyncReport) -> list[SaveWarning]:
     warnings: list[SaveWarning] = []
     by_title: dict[str, list[SetResult]] = {}
     for result in report.results:
-        if result.title_id and result.kind not in OWN_KINDS_EXCLUDED and result.status != "gone":
+        if (result.title_id and result.kind not in OWN_KINDS_EXCLUDED
+                and not result.kind.startswith("n-launcher-") and result.status != "gone"):
             by_title.setdefault(result.title_id, []).append(result)
 
     for title_id, results in by_title.items():

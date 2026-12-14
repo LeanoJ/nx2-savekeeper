@@ -10,7 +10,13 @@ A small Docker container, made for Unraid and just as happy with Docker Compose,
 - **Warnings** tell you when a game seems to have started over, for example after you switch from the game loader to LayeredFS.
 - **Notifications** go to Home Assistant, ntfy, Discord, Gotify or any webhook.
 
-It only **reads** from the console, unless you restore or copy a save yourself.
+By default, backups only read the console. Restore and copy require confirmation.
+
+## Optional OLED ↔ Switch 2 sync
+
+Set `UNSS_ENABLED=true` to accept [uNSS](https://github.com/prodeveloper0/uNSS) pushes on the web port and import JKSV ZIPs. **Console sync** links a distinct OLED nickname and title ID to an existing Switch 2 user and slot. The first transfer and conflicts require a choice. Each side is compared with the last equal backup. See the [German setup and recovery guide](docs/console-sync.md) and [client template](examples/uNSS/config.ini).
+
+**Enable auto** is off per slot until you opt in with equal backups. During a TTX backup it can write an OLED change to the Switch 2, or approve a Switch 2 change for one OLED pull within 10 minutes. Push from the OLED before using Pull. The client restores all approved titles for that profile. A download is only confirmed by matching backup contents. FTP transfers require manual confirmation. OLED revisions are retained indefinitely. Before downgrading, keep a separate complete copy of the data directory because older versions cannot see references from OLED backups.
 
 > nx2-savekeeper is an independent project. It is not affiliated with nx2-flow, its authors or Nintendo.
 
@@ -109,7 +115,7 @@ What you can do from there:
 | **Copy** | puts the version into another save folder of the same game, with the same preview first |
 | **Change cover** | upload a picture, or drop one on the cover. **Use the console's cover** undoes it. |
 
-Restoring and copying are the only actions that write to the console. Their buttons are the red ones.
+Restore, copy and confirmed console transfers can write to the console. Only an explicitly enabled automatic link can write during a TTX backup.
 
 The web interface has no login of its own. Set `WEB_PASSWORD` to ask for a password (any user name works), or keep the port to your own network. Set `WEB_PORT=0` to turn it off.
 
@@ -168,6 +174,9 @@ All settings are environment variables.
 | `NOTIFY_URLS` | empty | where to send [notifications](#notifications), comma-separated |
 | `NOTIFY_ON` | `warnings,errors,stale` | what to send: any of `warnings`, `errors`, `stale`, `backups` |
 | `NOTIFY_STALE_DAYS` | `7` | when to report that no backup has succeeded (0: never) |
+| `UNSS_ENABLED` | `false` | enable OLED uploads, JKSV imports and the pairing screen |
+| `UNSS_PASSWORD` | empty | dedicated uNSS password, otherwise WEB_PASSWORD applies. Use HTTPS for credentials |
+| `N_LAUNCHER` | `false` | also discover saves under /switch/n-launcher |
 | `WEB_PORT` | `8080` | the web interface's port (0: off) |
 | `WEB_PASSWORD` | empty | a password for the web interface |
 | `ALWAYS_FETCH_BELOW_MB` | `32` | see [Limitations](#limitations) |

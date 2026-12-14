@@ -31,6 +31,15 @@
   </header>
 
   <main>
+    <details id="console-sync" hidden>
+      <summary>Console sync <span id="sync-summary">OLED ↔ Switch 2</span></summary>
+      <div id="sync-controls">
+        <button type="button" class="btn small" id="sync-reload">Refresh</button>
+        <button type="button" class="btn small" id="sync-import">Import JKSV ZIP</button>
+      </div>
+      <p role="status" id="sync-message"></p>
+      <div id="sync-list"></div>
+    </details>
     <section id="alerts" class="alerts" aria-live="polite"></section>
     <section id="shelf" class="shelf" aria-label="Games"></section>
     <section id="hosts-wrap" class="more" hidden>
@@ -83,5 +92,7 @@
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <script src="/app.js"></script>
+  <dialog class="modal" id="sync-dialog"><div class="modal-inner"></div></dialog>
+  <script src="/console-sync.js"></script>
 </body>
 </html>

@@ -81,11 +81,12 @@ def run_sync(
     """Back up every save folder (or those whose keys are in `only`)."""
     report = SyncReport(started=now_utc(), protocol=remote.protocol)
     sets = discover_sets(remote, cfg)
+    paired = {r[0] for r in store.db.execute("SELECT set_key FROM console_links")} if cfg.unss_enabled else set()
     resolve_titles(remote, store, {s.title_id for s in sets if s.title_id}, report.started)
     for save_set in sets:
         if only is not None and save_set.key not in only:
             continue
-        result = sync_set(cfg, store, remote, save_set, reason=reason, force_fetch=force_fetch)
+        result = sync_set(cfg, store, remote, save_set, reason=reason, force_fetch=force_fetch or save_set.key in paired)
         report.results.append(result)
         if result.status == "new version":
             log.info(

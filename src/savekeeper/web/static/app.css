@@ -104,6 +104,22 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .link:hover { text-decoration: underline; }
 
 main { padding: 28px clamp(16px, 4vw, 40px) 80px; }
+#console-sync { margin-bottom: 22px; background: var(--raised); border: 1px solid var(--line); border-radius: var(--r-ui); }
+#console-sync summary { cursor: pointer; padding: 15px 18px; font: 650 16px var(--font-round); }
+#sync-summary { color: var(--cyan); margin-left: 10px; font-size: 13px; }
+#sync-controls, .sync-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#sync-controls, #sync-message { margin: 0 18px 14px; color: var(--ink-2); }
+.sync-game { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 16px 18px; border-top: 1px solid var(--line); }
+.sync-game > div:first-child { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.sync-game small { display: block; color: var(--ink-2); margin-top: 4px; }
+.sync-state { color: var(--cyan); font-weight: 600; }
+.sync-state.warn, #sync-dialog .sync-warn { color: var(--amber); }
+#sync-dialog input:not([type=checkbox]) { padding: 9px; border-radius: 8px; border: 1px solid var(--line); background: var(--sunk); }
+#sync-dialog :is(input, select, .field, .plan) { min-width: 0; max-width: 100%; }
+#sync-dialog a { color: var(--cyan); }
+#sync-dialog .modal-inner { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+#sync-dialog .sync-history { max-height: 48vh; overflow: auto; }
+#sync-dialog .sync-history p { padding: 10px 0; border-top: 1px solid var(--line); }
 
 /* ---------------------------------------------------------------- warnings */
 

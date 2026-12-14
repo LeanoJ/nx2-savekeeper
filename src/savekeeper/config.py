@@ -81,6 +81,9 @@ class Config:
     # The web interface (0 turns it off) and an optional password for it.
     web_port: int = 8080
     web_password: str = ""
+    unss_enabled: bool = False
+    unss_password: str = ""
+    n_launcher: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
@@ -117,6 +120,9 @@ class Config:
             notify_stale_days=_int(env, "NOTIFY_STALE_DAYS", 7),
             web_port=_int(env, "WEB_PORT", 8080),
             web_password=env.get("WEB_PASSWORD", "") or "",
+            unss_enabled=_bool(env, "UNSS_ENABLED", False),
+            unss_password=env.get("UNSS_PASSWORD", "") or "",
+            n_launcher=_bool(env, "N_LAUNCHER", False),
         )
 
     def validate(self, need_host: bool = True) -> None:

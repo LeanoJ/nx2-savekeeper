@@ -149,6 +149,7 @@ def _write(
     reason_after: str,
     extra_scope: str = "",
     suffix: str = "old",
+    expected: dict[str, FileRef] | None = None,
 ) -> WritePlan:
     """Compare `plan.files` with the console and, with `apply`, write them. The folder as it is now
     is backed up first, so this can itself be undone."""
@@ -158,6 +159,10 @@ def _write(
     save_set = SaveSet(row.key, row.title_id, row.kind, row.remote_path)
     plan.before = sync_set(cfg, store, remote, save_set, reason=reason_before if apply else "sync", force_fetch=True)
     console = {} if plan.before.status in ("gone", "empty") else store.files(row.key)
+    if expected is not None and expected != {
+        p: FileRef(f.sha256, f.size) for p, f in console.items() if p.startswith(extra_scope)
+    }:
+        raise RestoreError("Switch 2 changed since preview. Refresh and compare again.")
     for rel, ref in sorted(plan.files.items()):
         on_console = console.get(rel)
         (plan.same if on_console and on_console.sha256 == ref.sha256 else plan.write).append(rel)
@@ -226,14 +231,14 @@ def known_users(store: Store) -> set[str]:
 
 def copy_target(store: Store, source: SetRow, to_kind: str) -> SetRow:
     """The game's save folder named `to_kind`; one not seen yet is where nx2-flow would make it."""
-    if source.title_id is None or source.kind in ("donor-saves", "extra"):
+    if source.title_id is None or source.kind in ("donor-saves", "extra") or source.kind.startswith("n-launcher-"):
         raise RestoreError("only a game's own save folders (save, lfs-save, ...) can be copied between")
     key = f"{source.title_id}/{to_kind}"
+    if not re.match(r"^(save|saves|lfs-save.*|save-lfs.*)$", to_kind, re.IGNORECASE) or "/" in to_kind:
+        raise RestoreError(f"{to_kind!r} isn't a save folder nx2-flow uses")
     row = store.set_row(key)
     if row is not None:
         return row
-    if not re.match(r"^(save|saves|lfs-save.*|save-lfs.*)$", to_kind, re.IGNORECASE) or "/" in to_kind:
-        raise RestoreError(f"{to_kind!r} isn't a save folder nx2-flow uses")
     parent = posixpath.dirname(source.remote_path)
     store.register(SaveSet(key, source.title_id, to_kind, join(parent, to_kind)), source.last_seen)
     found = store.set_row(key)

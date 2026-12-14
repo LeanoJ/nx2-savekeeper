@@ -22,6 +22,7 @@ from importlib import resources
 from typing import Any, Callable
 
 from savekeeper import __version__
+from savekeeper.web import unss_api
 from savekeeper.backup import backup
 from savekeeper.config import Config
 from savekeeper.lock import Busy, DataLock
@@ -46,6 +47,7 @@ STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/console-sync.js": ("console-sync.js", "text/javascript; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
 }
 UPLOAD_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
@@ -283,6 +285,7 @@ def status_json(store: Store, cfg: Config, jobs: Jobs) -> dict:
     runs = store.runs(1)
     return {
         "version": __version__,
+        "unss_enabled": cfg.unss_enabled,
         "host": cfg.host,
         "state": status.get("state", "unknown"),
         "protocol": status.get("protocol"),
@@ -342,6 +345,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorised(self) -> bool:
         password = self.server.cfg.web_password
+        if urllib.parse.urlparse(self.path).path.startswith("/users/") and self.command in ("GET", "HEAD", "POST"):
+            password = self.server.cfg.unss_password or password
         if not password:
             return True
         header = self.headers.get("Authorization", "")
@@ -377,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self, limit: int = 1 << 16) -> bytes:
         length = int(self.headers.get("Content-Length") or 0)
-        if length > limit:
+        if length < 0 or length > limit:
             raise ValueError("too large")
         return self.rfile.read(length) if length else b""
 
@@ -399,7 +404,9 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         path, query = url.path, urllib.parse.parse_qs(url.query)
         try:
-            if path in STATIC:
+            if path.startswith(("/users/", "/api/console-sync")):
+                unss_api.handle(self, url)
+            elif path in STATIC:
                 name, content_type = STATIC[path]
                 body = resources.files("savekeeper.web").joinpath("static", name).read_bytes()
                 self._send(200, body, content_type, {"Cache-Control": "no-cache"})
@@ -444,7 +451,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         cfg = self.server.cfg
         try:
-            if path == "/api/backup":
+            if path.startswith(("/users/", "/api/console-sync")):
+                unss_api.handle(self, urllib.parse.urlparse(self.path))
+            elif path == "/api/backup":
                 job = self.server.jobs.start("backup", lambda: self._run_backup(), title="Back up now")
                 self._json(job, 202)
             elif path in ("/api/restore", "/api/copy"):

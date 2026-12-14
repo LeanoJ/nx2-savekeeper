@@ -45,6 +45,18 @@ def discover_sets(remote: Remote, cfg: Config) -> list[SaveSet]:
         for sub in sorted(inside, key=lambda e: e.name.lower()):
             if sub.is_dir and SAVE_FOLDER.match(sub.name):
                 sets.append(SaveSet(f"{title_id}/{sub.name}", title_id, sub.name, join(GAME_ROOT, entry.name, sub.name)))
+    if cfg.n_launcher:
+        root = "/switch/n-launcher"
+        try:
+            for game in remote.list(root):
+                if game.is_dir and TITLE_ID.fullmatch(game.name):
+                    tid = game.name.lower()
+                    for folder in remote.list(join(root, game.name)):
+                        if folder.is_dir and folder.name in ("save", "lfs-save"):
+                            kind = f"n-launcher-{folder.name}"
+                            sets.append(SaveSet(f"{tid}/{kind}", tid, kind, join(root, game.name, folder.name)))
+        except NotFound:
+            pass
     if cfg.include_donor_saves:
         try:
             donors = remote.list(DONOR_ROOT)

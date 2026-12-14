@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 from savekeeper.artwork import fetch_artwork
+from savekeeper import bridge
 from savekeeper.config import Config
 from savekeeper.lock import DataLock
 from savekeeper.notify import Notifier
@@ -71,6 +72,9 @@ def backup(
                 except RemoteError as exc:
                     log.warning("couldn't fetch the pictures: %s", exc)
             pruned = prune(store, cfg, now_utc())
+            if cfg.unss_enabled:
+                for warning in bridge.after_backup(store, cfg, report):
+                    notifier.send("warnings", "Savekeeper · console sync", warning)
         except RemoteError as exc:
             store.finish_run(run_id, error=str(exc))
             if not failing_already:

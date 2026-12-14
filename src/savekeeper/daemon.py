@@ -2,8 +2,8 @@
 
 Every POLL_SECONDS it knocks on the console (FTP first, then the Transfer screen). When the
 console appears, it backs everything up at once; while it stays reachable, again every
-RESYNC_MINUTES. Old versions are pruned after each backup. It never writes to the console on
-its own. The web interface runs beside it (WEB_PORT)."""
+RESYNC_MINUTES. Old versions are pruned after each backup. Only explicitly enabled console links
+can write automatically over TTX. The web interface runs beside it (WEB_PORT)."""
 
 from __future__ import annotations
 

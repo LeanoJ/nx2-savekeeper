@@ -703,6 +703,7 @@ async function refreshAll() {
 async function loadStatus(follow = true) {
   try {
     S.status = await api("/api/status");
+    $("#console-sync").hidden = !S.status.unss_enabled;
   } catch {
     S.status = null;
   }

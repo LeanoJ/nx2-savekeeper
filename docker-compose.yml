@@ -30,6 +30,9 @@ services:
       NOTIFY_STALE_DAYS: ${NOTIFY_STALE_DAYS:-7}
       WEB_PORT: ${WEB_PORT:-8080}
       WEB_PASSWORD: ${WEB_PASSWORD:-}
+      UNSS_ENABLED: ${UNSS_ENABLED:-false}
+      UNSS_PASSWORD: ${UNSS_PASSWORD:-}
+      N_LAUNCHER: ${N_LAUNCHER:-false}
       TZ: ${TZ:-Etc/UTC}
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
