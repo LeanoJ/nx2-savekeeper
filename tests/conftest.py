@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from pyftpdlib.authorizers import DummyAuthorizer
 from pyftpdlib.handlers import FTPHandler
+from pyftpdlib.ioloop import IOLoop
 from pyftpdlib.servers import FTPServer
 
 from fake_ttx import FakeTransferScreen
@@ -102,12 +103,24 @@ def start_ftp(root: Path, mlsd: bool) -> Server:
         Handler.proto_cmds = {k: v for k, v in FTPHandler.proto_cmds.items() if k not in ("MLSD", "MLST")}
     Handler.authorizer = authorizer
     Handler.banner = "nx2-flow fake ftp"
-    server = FTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, kwargs={"timeout": 0.2, "blocking": True}, daemon=True)
+    # A previous fixture's shutdown must never close another server's sockets.
+    server = FTPServer(("127.0.0.1", 0), Handler, ioloop=IOLoop())
+    stopped = threading.Event()
+
+    def serve() -> None:
+        try:
+            while not stopped.is_set():
+                server.serve_forever(timeout=0.05, blocking=False, handle_exit=False)
+        finally:
+            server.close_all()
+
+    thread = threading.Thread(target=serve, daemon=True)
     thread.start()
 
     def stop() -> None:
-        server.close_all()
+        stopped.set()
+        thread.join(timeout=3)
+        assert not thread.is_alive()
 
     return Server("ftp-mlsd" if mlsd else "ftp-list", server.address[1], ops, stop)
 

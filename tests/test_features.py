@@ -13,7 +13,7 @@ import zipfile
 
 import pytest
 
-from conftest import FOURTH, LFS, OOT, THIRD, USER, free_port, make_config, start_server, touch_later, write
+from conftest import FOURTH, LFS, OOT, THIRD, USER, make_config, start_server, touch_later, write
 from savekeeper.artwork import fetch_artwork
 from savekeeper.backup import backup
 from savekeeper.cli import main
@@ -118,15 +118,20 @@ def test_copy_refuses_odd_targets(cfg, store, server):
 @pytest.fixture
 def web(console, tmp_path):
     ftp = start_server("ftp-mlsd", console)
-    cfg = make_config(ftp, tmp_path / "data")
-    cfg.web_port = free_port()
-    with Store(cfg.data_dir) as store:
-        backup(cfg, store)
-    server = start_web(cfg, host="127.0.0.1")
-    yield cfg, f"http://127.0.0.1:{cfg.web_port}", ftp
-    server.shutdown()
-    server.server_close()
-    ftp.stop()
+    try:
+        cfg = make_config(ftp, tmp_path / "data")
+        # Bind atomically. Passive FTP connections can reuse a preselected port.
+        cfg.web_port = 0
+        with Store(cfg.data_dir) as store:
+            backup(cfg, store)
+        with start_web(cfg, host="127.0.0.1") as server:
+            cfg.web_port = server.server_port
+            try:
+                yield cfg, f"http://127.0.0.1:{cfg.web_port}", ftp
+            finally:
+                server.shutdown()
+    finally:
+        ftp.stop()
 
 
 def call(url, method="GET", body=None, headers=None):
