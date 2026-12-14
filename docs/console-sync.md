@@ -33,7 +33,9 @@ PROTOCOL=auto
 
 Die [Vorlage](../examples/uNSS/config.ini) mit der LAN-Adresse des Servers und dem exakten OLED-Spitznamen ergänzen. Unter `sdmc:/uNSS/config.ini` ablegen. Bestehende Einstellungen vorher sichern. Bei HTTPS mit Passwort beispielsweise `serverUrl=https://switch:PASSWORT@savekeeper.example` verwenden. Der Client speichert das Passwort im Klartext auf der Karte. Den abschließenden Schrägstrich weglassen.
 
-uNSS unterscheidet die Profile anhand ihrer Spitznamen. Diese müssen eindeutig und URL-tauglich sein. Gleiche Namen auf der OLED lassen sich serverseitig nicht auseinanderhalten. Bei mehreren Profilen kontrollieren, welches im Client ausgewählt ist. Die Vorlage aktiviert den Profilwähler, die Sicherung beim Start und alle Profile für den Hintergrunddienst. Erst die App manuell testen. Der optionale uNSS-Hintergrunddienst unter Atmosphère benötigt freien Systemspeicher und ist für die ersten Tests entbehrlich. Die [Hinweise des Projekts](https://github.com/prodeveloper0/uNSS#background-service) beachten.
+uNSS unterscheidet die Profile anhand ihrer Spitznamen. Diese müssen eindeutig und URL-tauglich sein. Gleiche Namen auf der OLED lassen sich serverseitig nicht auseinanderhalten. Bei mehreren Profilen kontrollieren, welches im Client ausgewählt ist.
+
+Mit [uNSS 1.0.0](https://github.com/prodeveloper0/uNSS/releases/tag/1.0.0) **Push to Server** und **Pull from Server** manuell starten. Die Optionen im Abschnitt `[sync]` der Vorlage betreffen den neueren Entwicklungsstand. Erst dieser bietet automatische Sicherungen beim Start und einen optionalen Hintergrunddienst für mehrere Profile. Die [Hinweise zum Systemspeicher](https://github.com/prodeveloper0/uNSS#background-service) beachten.
 
 ## Erstabgleich in der Weboberfläche
 
@@ -50,7 +52,7 @@ uNSS unterscheidet die Profile anhand ihrer Spitznamen. Diese müssen eindeutig 
 | Situation | Verhalten |
 |---|---|
 | Nur die OLED wurde gespielt | Nach erfolgreichem uNSS-Push den NX2-Flow-Transferbildschirm öffnen und den nächsten TTX-Backupdurchlauf abwarten. Savekeeper prüft und schreibt den Slot. Bei FTP ist **To Switch 2** erforderlich. |
-| Nur die Switch 2 wurde gespielt | Ein TTX-Backup nach Spielende öffnet das Abruffenster für zehn Minuten. Auf der OLED zuerst **Push to Server** ausführen. uNSS kann unveränderte Titel überspringen. Bei einem neuen Upload erlischt die Freigabe und ihr müsst erneut vergleichen. Nur wenn die OLED weiterhin denselben Ausgangsstand hat, **Pull from Server** und danach **Push to Server** wählen. Bei FTP oder abgelaufener Freigabe **To OLED** manuell bestätigen. |
+| Nur die Switch 2 wurde gespielt | Zuerst auf der OLED **Push to Server** ausführen. Danach auf der Switch 2 bei geschlossenem Spiel ein TTX-Backup starten. Es öffnet das Abruffenster für zehn Minuten. Jeder neue OLED-Upload hebt die Freigabe auf. Wenn die OLED weiterhin denselben Ausgangsstand hat, **Pull from Server** und danach **Push to Server** wählen. Bei FTP oder abgelaufener Freigabe **To OLED** manuell bestätigen. |
 | Beide wurden gespielt | **Both changed**. Beide Versionen bleiben verfügbar. Keine automatische Zusammenführung. Erst beide Kopien sichern und dann die gewünschte Richtung bestätigen. |
 | Kein Netz oder Ziel nicht erreichbar | Beide Konsolen können nacheinander online sein. Beim nächsten erfolgreichen Abgleich werden die vorhandenen Sicherungen erneut verglichen. Vor dem Weiterspielen die Übernahme prüfen. |
 | Download oder Schreibvorgang unterbrochen | Das Spiel vorerst geschlossen lassen. Beide Backups prüfen. Bei Bedarf die vorherige Switch-2-Version über **Restore** oder den OLED-Stand über **Backups → ZIP** und JKSV wiederherstellen. |
