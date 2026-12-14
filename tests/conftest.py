@@ -207,6 +207,7 @@ def client(tmp_path):
         finally:
             with_connection.close()
 
+    request.port = server.server_port
     yield cfg, request
     server.shutdown()
     server.server_close()
