@@ -18,6 +18,8 @@
 using namespace std;
 using Files = map<string,string>;
 constexpr size_t limit = 16 << 20;
+// Save data is journaled in blocks of this size.
+constexpr size_t block = 0x4000;
 const string root = "save:/";
 const string home = "sdmc:/switch/Savekeeper/";
 // Optional line 4 of config.txt: the server's UNSS_PASSWORD (or WEB_PASSWORD) for HTTP Basic auth.
@@ -200,11 +202,23 @@ struct Mounted {
         return active=true;
     }
 };
-static void createAccountSave(AccountUid uid,u64 id) {
+static unique_ptr<NsApplicationControlData> controlData(u64 id) {
     auto data=make_unique<NsApplicationControlData>();
     size_t size=0;
-    require(R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage,id,data.get(),sizeof(*data),&size))
-        && size>=sizeof(data->nacp),"Spieldaten fehlen");
+    if(R_FAILED(nsGetApplicationControlData(NsApplicationControlSource_Storage,id,data.get(),sizeof(*data),&size))
+        || size<sizeof(data->nacp)) return nullptr;
+    return data;
+}
+// Blocks to write per commit when a save has to go in steps. Half the journal leaves room
+// for the file system's own blocks; without control data stay small.
+static size_t stepBlocks(u64 id) {
+    auto data=controlData(id);
+    size_t journal=data ? size_t(data->nacp.user_account_save_data_journal_size) : 0;
+    return clamp<size_t>(journal/block/2,2,64);
+}
+static void createAccountSave(AccountUid uid,u64 id) {
+    auto data=controlData(id);
+    require(bool(data),"Spieldaten fehlen");
     auto& meta=data->nacp;
     require(meta.user_account_save_data_size>0 && meta.user_account_save_data_journal_size>0,"Kein normaler Kontospielstand");
     FsSaveDataAttribute attr{};
@@ -220,38 +234,88 @@ static void createAccountSave(AccountUid uid,u64 id) {
     FsSaveDataMetaInfo extra{};
     require(R_SUCCEEDED(fsCreateSaveDataFileSystem(&attr,&info,&extra)),"Anlegen fehlgeschlagen");
 }
-static void applySnapshot(const Files& before,const Files& next) {
-    if(!before.empty()) {
+static void commit(const char* hint="") {
+    Result rc=fsdevCommitDevice("save");
+    if(R_SUCCEEDED(rc)) return;
+    char text[64];
+    snprintf(text,sizeof(text),"Speichern fehlgeschlagen (Fehler %04u-%04u)",unsigned(2000+R_MODULE(rc)),unsigned(R_DESCRIPTION(rc)));
+    throw runtime_error(string(text)+hint);
+}
+// step 0: the slot holds progress. Everything shares one save transaction, so a failure leaves it as it was.
+// step >0: the slot is empty or holds only our own unfinished transfer. One commit can't exceed the
+// title's journal, which may be no larger than the save itself, so commit after that many blocks.
+static void applySnapshot(const Files& before,const Files& next,size_t step) {
+    if(!step) {
         require(next.size()==before.size(),"Geaenderte Dateiliste");
         for(const auto& [p,b]:before)
             require(next.count(p) && next.at(p).size()*2>=b.size(),"Dateien pruefen");
-    }
+    } else for(const auto& [p,b]:before)
+        require(next.count(p),"Angefangene Uebernahme passt nicht mehr - mit JKSV uebernehmen");
     require(snapshot()==before,"Lokaler Stand geaendert");
-    // All writes share one save transaction. Never delete or commit an intermediate state.
+    size_t used=0;
     for(const auto& [p,b]:next) {
-        if(before.count(p) && before.at(p)==b) continue;
+        auto old=before.find(p);
+        if(old!=before.end() && old->second==b) continue;
         for(size_t i=0;(i=p.find('/',i))!=string::npos;i++)
             require(!mkdir((root+p.substr(0,i)).c_str(),0777) || errno==EEXIST,"Ordner nicht erstellt");
-        ofstream file(root+p,ios::binary|ios::trunc);
-        file.write(b.data(),b.size());
+        // Same size: overwrite in place. Truncating would spend journal blocks on the allocation table.
+        bool inPlace=old!=before.end() && old->second.size()==b.size();
+        fstream file(root+p,ios::binary|ios::out|(inPlace ? ios::in : ios::trunc));
+        used++; // folder and file entries
+        for(size_t at=0;at<b.size();used++) {
+            if(step && used>=step) {
+                // A commit needs every file closed.
+                file.close();
+                require(bool(file),"Schreibfehler");
+                commit();
+                used=0;
+                file.open(root+p,ios::binary|ios::in|ios::out);
+                file.seekp(streamoff(at));
+            }
+            size_t n=min(b.size()-at,block);
+            file.write(b.data()+at,streamsize(n));
+            at+=n;
+        }
         file.close();
         require(bool(file),"Schreibfehler");
     }
     require(snapshot()==next,"Kontrolle fehlgeschlagen");
-    require(R_SUCCEEDED(fsdevCommitDevice("save")),"Speichern fehlgeschlagen");
+    commit(step ? "" : "\n  -> OLED-Stand unveraendert. Vermutlich zu viel fuer einen Schritt: mit JKSV uebernehmen.");
+}
+// True if the slot holds nothing but the beginning of a transfer this app was interrupted in.
+static bool unfinished(const Files& local,const string& pending) {
+    ifstream file(pending,ios::binary);
+    if(!file) return false;
+    ostringstream packet;
+    packet<<file.rdbuf();
+    Files target;
+    try { target=decode(packet.str()); } catch(const exception&) { return false; }
+    return all_of(local.begin(),local.end(),[&](const auto& f){
+        auto t=target.find(f.first);
+        return t!=target.end() && t->second.starts_with(f.second);
+    });
+}
+static void writeSd(const string& path,const string& data) {
+    ofstream output(path,ios::binary|ios::trunc);
+    output.write(data.data(),streamsize(data.size()));
+    output.close();
+    require(bool(output),"SD nicht beschreibbar");
 }
 static string syncTitle(AccountUid uid,const string& title,const string& endpoint,const string& marker) {
     u64 id=stoull(title,nullptr,16);
     Mounted save;
     Files local;
     if(save.open(uid,id)) local=snapshot();
-    string body=local.empty() ? "EMPTY" : encode(local);
+    // Kept on the SD card while an empty slot is being filled, so a power cut can be told from progress.
+    const string pending=marker+".teil";
+    bool fill=local.empty() || unfinished(local,pending);
+    string body=fill ? "EMPTY" : encode(local);
     string answer=request(endpoint,body);
     if(answer=="REVIEW") return "Konflikt - Stand bleibt erhalten";
     if(answer=="STORED") return "OLED gesichert, Switch 2 ausstehend";
     if(answer!="EQUAL") {
         Files next=decode(answer);
-        if(!local.empty()) {
+        if(!fill) {
             string known(32,0);
             ifstream file(marker,ios::binary);
             require(file.read(known.data(),32) && known==hashOf(body),"Lokale Aenderungen - Abbruch");
@@ -260,14 +324,13 @@ static string syncTitle(AccountUid uid,const string& title,const string& endpoin
             createAccountSave(uid,id);
             require(save.open(uid,id),"Speicher fehlt");
         }
-        applySnapshot(local,next);
+        if(fill) writeSd(pending,answer);
+        applySnapshot(local,next,fill ? stepBlocks(id) : 0);
         body=encode(snapshot());
         require(request(endpoint,body)=="EQUAL","Gespeichert - Abgleich wiederholen");
-    } else require(!local.empty(),"Unerwartete Antwort");
-    ofstream output(marker,ios::binary|ios::trunc);
-    output.write(hashOf(body).data(),32);
-    output.close();
-    require(bool(output),"SD nicht beschreibbar");
+    } else require(!fill,"Unerwartete Antwort");
+    writeSd(marker,hashOf(body));
+    remove(pending.c_str());
     return answer=="EQUAL" ? "Synchronisiert" : "Uebernommen und geprueft";
 }
 static void run() {
@@ -366,7 +429,7 @@ int main() {
     padConfigureInput(1,HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
-    printf("Savekeeper OLED 0.3.2\n\n");
+    printf("Savekeeper OLED 0.3.3\n\n");
     if(R_SUCCEEDED(nifmInitialize(NifmServiceType_User))) {
         consoleIp=currentIp();
         nifmExit();

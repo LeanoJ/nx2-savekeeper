@@ -28,7 +28,7 @@ Der PC muss die OLED per FTP und den Server erreichen. Ob die OLED den Server er
 
 ## Erster Start und Folgesynchronisation
 
-- **Frisch installiert** – Starte Savekeeper OLED vor dem ersten Spielstart. Ist der lokale Speicherplatz leer, lädt die App den neuesten gesicherten Stand und prüft jede Datei vor dem Speichern. Der Server erhält anschließend den zurückgelesenen Inhalt als Bestätigung. Bei einem Verbindungsabbruch erneut öffnen.
+- **Frisch installiert** – Starte Savekeeper OLED vor dem ersten Spielstart. Ist der lokale Speicherplatz leer, lädt die App den neuesten gesicherten Stand und prüft jede Datei vor dem Speichern. Der Server erhält anschließend den zurückgelesenen Inhalt als Bestätigung. Bei einem Verbindungsabbruch erneut öffnen. Ab 0.3.3 speichert die App dabei in mehreren Schritten, weil manche Spiele pro Speichervorgang nicht mehr als ihren eigenen Spielstand zulassen. Wird sie mittendrin unterbrochen, erkennt sie den angefangenen Stand beim nächsten Start an der `.teil`-Datei neben der NRO und beginnt neu.
 - **Bereits gespielt** – Bei unbekanntem abweichendem Stand stoppt der Erstabgleich. Bewahre beide Stände auf und prüfe sie separat. Lösche den lokalen Stand nicht. Identische Daten bilden einen gemeinsamen Ausgangsstand. Die App speichert dazu eine Prüfsumme neben der NRO.
 - **Weiter auf der OLED** – Nach dem Spielen auf der Switch 2 zuerst den erfolgreichen Server-Backupzeitpunkt prüfen. Dann Savekeeper OLED öffnen. Eine geänderte Switch-2-Sicherung wird nur bei unverändertem lokalem Ausgangsstand, passender Dateiliste und ohne auffällig geschrumpfte Dateien übernommen.
 - **Weiter auf der Switch 2** – Nach Spielende Savekeeper OLED öffnen. Lokaler Fortschritt wird bei eindeutiger Zuordnung versioniert. Bei FTP erfordert das Zurückschreiben eine Bestätigung in der Weboberfläche. Für den automatischen Rückweg nach einem erfolgreichen Test bei gleichem Stand **Automatik aktivieren** und den Transferbildschirm mit TTX verwenden. Vor dem Spielen den Abgleich prüfen.
@@ -46,10 +46,11 @@ Die App zeigt beim Start die Serveradresse aus der `config.txt` und die IP-Adres
 | `HTTP 401` | Der Server hat ein Passwort. Als vierte Zeile in die `config.txt` eintragen. |
 | `HTTP 404: Console sync disabled` | Am Server `UNSS_ENABLED=true` setzen und den Container neu starten. |
 | `Server bietet 0 Spiele …` | Verbindung klappt, aber zu dieser Benutzer-ID gibt es keine eindeutige Switch-2-Sicherung. ID und letzte Sicherung prüfen. |
+| `Speichern fehlgeschlagen (Fehler …)` | Die Konsole hat das Speichern abgelehnt. Ein vorhandener Stand wird immer in einem einzigen Vorgang ersetzt und bleibt bei einem Fehler unverändert. Ist die Änderung dafür zu groß, den Switch-2-Stand über JKSV wiederherstellen. Vor 0.3.3 trat das auch bei leerem Speicherplatz auf. |
 | `Konflikt - Stand bleibt erhalten` | Die OLED hat schon einen eigenen, abweichenden Stand. Die App überschreibt ihn nicht. |
 
 Zum Test vom PC aus im selben Netz wie die OLED: `http://SERVER:8080/users/test/keeper/0123456789abcdef0123456789abcdef` im Browser öffnen. `Invalid client` bedeutet, dass der Server erreichbar ist und der Abgleich aktiv ist. `Console sync disabled` bedeutet, dass `UNSS_ENABLED` fehlt.
 
 ## Selbst bauen
 
-Im Ordner `oled` mit installiertem devkitA64, libnx und switch-curl `bash build.sh` starten. Das Ergebnis liegt in `out/Savekeeper.nro`. Die CI verwendet ein festes devkitPro-Image. Die Konfigurationsdatei gehört nur auf die eigene SD-Karte.
+Im Ordner `oled` mit installiertem devkitA64, libnx und switch-curl `bash build.sh` starten. Das Ergebnis liegt in `out/Savekeeper.nro`. `tests/test_oled_app.py` prüft die App unter Linux mit einem simulierten Speicherplatz gegen den echten Server. Die CI verwendet ein festes devkitPro-Image. Die Konfigurationsdatei gehört nur auf die eigene SD-Karte.
