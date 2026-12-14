@@ -16,6 +16,16 @@ Spieler
 
 Die Zuordnung gilt für alle passenden Spiele dieses Benutzerordners. Prüfe, dass er durchgehend zur richtigen Person gehört. Die App bearbeitet nur eigene Kontospielstände. Sie überspringt mehrdeutige Zuordnungen, geräteweite Daten, BCAT und Ordner ohne passende Benutzer-ID. Das Übertragungslimit beträgt 16 MiB einschließlich Dateinamen und Prüfsumme sowie 1024 Dateien pro Spiel. Spielversion und DLC müssen kompatibel sein.
 
+### Einrichtung vom Windows-PC
+
+`setup-oled.ps1` erledigt Schritt 2 und 3 per FTP, solange auf der OLED eine FTP-App wie ftpd läuft. Das Skript prüft den Server, liest eine vorhandene `config.txt`, ermittelt die Benutzer-ID und lädt App und Konfiguration hoch. Mit `-Game` holt es auf Wunsch eine neue Sicherung von der Switch 2 und legt den neuesten Stand des Spiels als JKSV-Sicherung unter `sdmc:/JKSV/<Spiel>/Switch2 <Datum>/` ab. Wiederherstellen musst du selbst in JKSV, das Skript überschreibt keinen Spielstand. Lege die `Savekeeper.nro` neben das Skript oder in den Download-Ordner.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup-oled.ps1 -Server http://192.0.2.20:8080 -Oled 192.0.2.30 -Game "Teil des Spielnamens"
+```
+
+Der PC muss die OLED per FTP und den Server erreichen. Ob die OLED den Server erreicht, zeigt erst die App selbst.
+
 ## Erster Start und Folgesynchronisation
 
 - **Frisch installiert** – Starte Savekeeper OLED vor dem ersten Spielstart. Ist der lokale Speicherplatz leer, lädt die App den neuesten gesicherten Stand und prüft jede Datei vor dem Speichern. Der Server erhält anschließend den zurückgelesenen Inhalt als Bestätigung. Bei einem Verbindungsabbruch erneut öffnen.
