@@ -14,6 +14,7 @@ from savekeeper.backup import backup
 from savekeeper.config import PROTOCOLS, Config, ConfigError
 from savekeeper.daemon import Daemon, healthy
 from savekeeper.lock import Busy, DataLock
+from savekeeper.messages import language, say
 from savekeeper.notify import Notifier
 from savekeeper.remote import RemoteError, connect, probe
 from savekeeper.restore import (
@@ -231,9 +232,10 @@ def cmd_versions(cfg: Config, store: Store, args: argparse.Namespace) -> int:
         print(f"  {'#':>3}  {'Label':<21} {'Files':>5} {'Size':>9}  {'Kept as':<8} Reason")
         for index, version in enumerate(versions, 1):
             keep = kept.get(version.id, "expires")
+            note = f'  "{version.note}"' if version.note else ""
             print(
                 f"  {index:>3}  {version.label:<21} {version.files:>5} {human_size(version.bytes):>9}  "
-                f"{keep:<8} {version.reason}"
+                f"{keep:<8} {version.reason}{note}"
             )
         print()
     return 0
@@ -248,8 +250,8 @@ def cmd_restore(cfg: Config, store: Store, args: argparse.Namespace) -> int:
         with connect(cfg) as remote:
             plan = restore(cfg, store, remote, row, version, extra=args.extra, apply=args.yes)
     if plan.done:
-        store.add_event("restore", f"Restored {title_label(store, row)} ({row.kind}) to {version.label}: "
-                        f"{len(plan.write)} file(s) written", row.title_id, row.key)
+        store.add_event("restore", say(language(store), "restored", title=title_label(store, row), kind=row.kind,
+                                       label=version.label, count=len(plan.write)), row.title_id, row.key)
     print_plan(plan, args.extra)
     return 0
 
@@ -263,8 +265,9 @@ def cmd_copy(cfg: Config, store: Store, args: argparse.Namespace) -> int:
             plan = copy(cfg, store, remote, row, version, args.to_kind, user=args.user, extra=args.extra, apply=args.yes)
     print(f"console folder: {plan.target.remote_path}")
     if plan.done:
-        store.add_event("copy", f"Copied {title_label(store, row)} {row.kind} {version.label} into {plan.target.kind}: "
-                        f"{len(plan.write)} file(s) written", row.title_id, plan.target.key)
+        store.add_event("copy", say(language(store), "copied", title=title_label(store, row), kind=row.kind,
+                                    label=version.label, target=plan.target.kind, count=len(plan.write)),
+                        row.title_id, plan.target.key)
     print_plan(plan, args.extra)
     return 0
 

@@ -113,12 +113,21 @@ def _text(remote: Remote, path: str) -> str:
     return remote.read_bytes(path).decode("utf-8", "replace")
 
 
+# Where a name came from, best first. A name given in the web interface wins over all of them
+# (Store.title_name), without replacing the one found.
+SOURCES = ("control data", "title database", "file name")
+
+
+def better(source: str, than: str | None) -> bool:
+    return than not in SOURCES or SOURCES.index(source) < SOURCES.index(than)
+
+
 def resolve_titles(remote: Remote, store: Store, title_ids: set[str], moment: datetime) -> None:
-    """Find names for title ids that have none yet, or only one taken from a file's name (each
-    one looked for at most once a day)."""
+    """Find names for title ids that have none yet, or only one from a file's name or the title
+    database (each one looked for at most once a day)."""
     due = set()
     for title_id in title_ids:
-        if store.title_name(title_id) and store.title_source(title_id) != "file name":
+        if store.found_name(title_id) and store.title_source(title_id) == "control data":
             continue
         checked = store.title_checked(title_id)
         if checked is None or moment - checked > RECHECK_NAMES:
@@ -134,8 +143,12 @@ def resolve_titles(remote: Remote, store: Store, title_ids: set[str], moment: da
         if not isinstance(exc, NotFound):
             raise
     for title_id, (name, source) in found.names.items():
-        held, held_source = store.title_name(title_id), store.title_source(title_id)
-        if held is None or (held_source == "file name" and (name, source) != (held, held_source)):
+        held, held_source = store.found_name(title_id), store.title_source(title_id)
+        if (
+            held is None
+            or better(source, held_source)
+            or (held_source == source == "file name" and name != held)
+        ):
             store.set_title(title_id, name, source)
             log.info("title %s is %s (from its %s)", title_id, name, source)
     store.mark_checked(due, moment)

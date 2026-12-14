@@ -206,16 +206,18 @@ def test_web_offers_each_kind_of_picture(web, console):
 
 def test_web_display_settings(web):
     cfg, base, ftp = web
-    assert call(f"{base}/api/prefs") == {"art_style": "covers", "show_hosts": False}
-    assert call(f"{base}/api/prefs", "POST", {"show_hosts": True}) == {"art_style": "covers", "show_hosts": True}
-    assert call(f"{base}/api/prefs", "POST", {"art_style": "icons"}) == {"art_style": "icons", "show_hosts": True}
+    defaults = {"art_style": "covers", "show_hosts": False, "sort": "recent", "language": "en", "title_lookup": False}
+    assert call(f"{base}/api/prefs") == defaults
+    assert call(f"{base}/api/prefs", "POST", {"show_hosts": True}) == {**defaults, "show_hosts": True}
+    chosen = {**defaults, "show_hosts": True, "art_style": "icons", "sort": "name", "language": "de"}
+    assert call(f"{base}/api/prefs", "POST", {"art_style": "icons", "sort": "name", "language": "de"}) == chosen
     with Store(cfg.data_dir) as store:
-        assert store.prefs() == {"art_style": "icons", "show_hosts": True}
-    for bad in ({"art_style": "posters"}, {"show_hosts": "yes"}, {"theme": "dark"}):
+        assert store.prefs() == {"art_style": "icons", "show_hosts": True, "sort": "name", "language": "de"}
+    for bad in ({"art_style": "posters"}, {"show_hosts": "yes"}, {"theme": "dark"}, {"language": "fr"}, {"sort": 1}):
         with pytest.raises(urllib.error.HTTPError) as error:
             call(f"{base}/api/prefs", "POST", bad)
         assert error.value.code == 400
-    assert call(f"{base}/api/prefs") == {"art_style": "icons", "show_hosts": True}
+    assert call(f"{base}/api/prefs") == chosen
     games = {g["title_id"]: g for g in call(f"{base}/api/games")["games"]}
     assert games[DONOR.lower()]["host_only"] and not games[OOT.lower()]["host_only"]
 

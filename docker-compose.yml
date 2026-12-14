@@ -30,8 +30,14 @@ services:
       NOTIFY_STALE_DAYS: ${NOTIFY_STALE_DAYS:-7}
       WEB_PORT: ${WEB_PORT:-8080}
       WEB_PASSWORD: ${WEB_PASSWORD:-}
+      EXPORT_DIR: ${EXPORT_DIR:-}
+      EXPORT_EVERY_HOURS: ${EXPORT_EVERY_HOURS:-24}
+      EXPORT_KEEP: ${EXPORT_KEEP:-10}
+      TITLE_DB_URL: ${TITLE_DB_URL:-https://raw.githubusercontent.com/blawar/titledb/master/US.en.json}
       TZ: ${TZ:-Etc/UTC}
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
     volumes:
       - ${DATA_PATH:-./data}:/data
+      # For daily zip copies to a second place: mount a folder here and set EXPORT_DIR=/export in .env.
+      # - /path/to/second/place:/export
