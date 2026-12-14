@@ -4,7 +4,8 @@ DATA_DIR/
   current/<Title> [<title id>]/<save folder>/...   the newest copy of each save folder, as plain files
   objects/<ab>/<sha256>.gz                          every file of every kept version, once (gzip)
   artwork/{cover,icon,custom}/<title id>.jpg|png    pictures for the web interface
-  savekeeper.db                                     what was seen, what is kept and what happened
+  savekeeper.db                                     what was seen, what is kept and what happened,
+                                                    and the web interface's display choices
   status.json                                       what the service did last
 
 A version is a list of (path, checksum, size) in the database; its files are the objects with
@@ -87,7 +88,9 @@ CREATE TABLE IF NOT EXISTS versions (
     manifest    TEXT NOT NULL,
     files       INTEGER NOT NULL,
     bytes       INTEGER NOT NULL,
-    archive     TEXT NOT NULL DEFAULT ''
+    archive     TEXT NOT NULL DEFAULT '',
+    pinned      INTEGER NOT NULL DEFAULT 0,
+    note        TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS versions_by_set ON versions (set_key, captured_at);
 CREATE TABLE IF NOT EXISTS version_files (
@@ -108,6 +111,15 @@ CREATE TABLE IF NOT EXISTS events (
     data      TEXT NOT NULL DEFAULT '{}',
     dismissed INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS title_settings (
+    title_id TEXT PRIMARY KEY,
+    name     TEXT,
+    hidden   INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS prefs (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS runs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     started       TEXT NOT NULL,
@@ -121,6 +133,12 @@ CREATE TABLE IF NOT EXISTS runs (
     error         TEXT
 );
 """
+
+# Columns added after a database was first made: added to an older one when it is opened.
+COLUMNS_ADDED = (
+    ("versions", "pinned", "INTEGER NOT NULL DEFAULT 0"),
+    ("versions", "note", "TEXT NOT NULL DEFAULT ''"),
+)
 
 MANIFEST_NAME = "_savekeeper.json"
 ARTWORK_KINDS = ("custom", "cover", "icon")
@@ -199,6 +217,8 @@ class Version:
     files: int
     bytes: int
     archive: str = ""  # only versions from 0.1 that haven't been converted yet: a zip under DATA_DIR/archive
+    pinned: bool = False  # kept whatever the retention tiers say
+    note: str = ""  # a few words of your own, e.g. "before the last boss"
 
 
 @dataclass(frozen=True)
@@ -224,11 +244,13 @@ class Event:
     dismissed: bool
 
 
-_VERSION_COLUMNS = "id, set_key, captured_at, label, reason, manifest, files, bytes, archive"
+_VERSION_COLUMNS = "id, set_key, captured_at, label, reason, manifest, files, bytes, archive, pinned, note"
 
 
 def _version(row: tuple) -> Version:
-    return Version(row[0], row[1], parse_iso(row[2]), row[3], row[4], row[5], row[6], row[7], row[8] or "")
+    return Version(
+        row[0], row[1], parse_iso(row[2]), row[3], row[4], row[5], row[6], row[7], row[8] or "", bool(row[9]), row[10] or ""
+    )
 
 
 class Store:
@@ -243,7 +265,20 @@ class Store:
             folder.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(self.root / "savekeeper.db", timeout=60, check_same_thread=False)
         self.db.execute("PRAGMA journal_mode=WAL")
+        self._add_columns()
         self.db.executescript(SCHEMA)
+        self.db.commit()
+
+    def _add_columns(self) -> None:
+        """Bring a database made by an older version up to date (an update needs nothing else)."""
+        for table, column, declaration in COLUMNS_ADDED:
+            have = {row[1] for row in self.db.execute(f"PRAGMA table_info({table})")}
+            if have and column not in have:
+                try:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+                except sqlite3.OperationalError as exc:  # another process added it a moment ago
+                    if "duplicate column" not in str(exc):
+                        raise
         self.db.commit()
 
     def close(self) -> None:
@@ -258,7 +293,16 @@ class Store:
     # ------------------------------------------------------------------ titles
 
     def title_name(self, title_id: str) -> str | None:
+        """The name to show: one given in the web interface, else the one found."""
+        return self.custom_name(title_id) or self.found_name(title_id)
+
+    def found_name(self, title_id: str) -> str | None:
+        """The name found on the console (or in the title database)."""
         row = self.db.execute("SELECT name FROM titles WHERE title_id = ?", (title_id,)).fetchone()
+        return row[0] if row and row[0] else None
+
+    def custom_name(self, title_id: str) -> str | None:
+        row = self.db.execute("SELECT name FROM title_settings WHERE title_id = ?", (title_id,)).fetchone()
         return row[0] if row and row[0] else None
 
     def title_source(self, title_id: str) -> str | None:
@@ -266,7 +310,30 @@ class Store:
         return row[0] if row and row[0] else None
 
     def titles(self) -> dict[str, str]:
-        return {tid: name for tid, name in self.db.execute("SELECT title_id, name FROM titles WHERE name IS NOT NULL")}
+        names = {tid: name for tid, name in self.db.execute("SELECT title_id, name FROM titles WHERE name IS NOT NULL")}
+        names.update(self.db.execute("SELECT title_id, name FROM title_settings WHERE name IS NOT NULL AND name != ''"))
+        return names
+
+    def title_settings(self) -> dict[str, dict]:
+        """What was set by hand for each title: {"name": ... or None, "hidden": bool}."""
+        rows = self.db.execute("SELECT title_id, name, hidden FROM title_settings")
+        return {tid: {"name": name or None, "hidden": bool(hidden)} for tid, name, hidden in rows}
+
+    def set_custom_name(self, title_id: str, name: str | None) -> None:
+        """Give a title a name of your own (None: use the found one again)."""
+        self.db.execute(
+            "INSERT INTO title_settings (title_id, name) VALUES (?, ?) ON CONFLICT(title_id) DO UPDATE SET name = excluded.name",
+            (title_id, name or None),
+        )
+        self.db.commit()
+
+    def set_hidden(self, title_id: str, hidden: bool) -> None:
+        """Leave a title off the web interface's shelf; it is backed up all the same."""
+        self.db.execute(
+            "INSERT INTO title_settings (title_id, hidden) VALUES (?, ?) ON CONFLICT(title_id) DO UPDATE SET hidden = excluded.hidden",
+            (title_id, int(hidden)),
+        )
+        self.db.commit()
 
     def title_checked(self, title_id: str) -> datetime | None:
         row = self.db.execute("SELECT checked_at FROM titles WHERE title_id = ?", (title_id,)).fetchone()
@@ -459,6 +526,13 @@ class Store:
         rows = self.db.execute("SELECT relpath, sha256, size FROM version_files WHERE version_id = ?", (version_id,))
         return {r[0]: FileRef(r[1], r[2]) for r in rows}
 
+    def update_version(self, version_id: int, pinned: bool | None = None, note: str | None = None) -> None:
+        if pinned is not None:
+            self.db.execute("UPDATE versions SET pinned = ? WHERE id = ?", (int(pinned), version_id))
+        if note is not None:
+            self.db.execute("UPDATE versions SET note = ? WHERE id = ?", (note, version_id))
+        self.db.commit()
+
     def unique_label(self, set_key: str, moment: datetime) -> str:
         base = moment.astimezone().strftime("%Y-%m-%d_%H-%M-%S")
         taken = {r[0] for r in self.db.execute("SELECT label FROM versions WHERE set_key = ? AND label LIKE ?", (set_key, base + "%"))}
@@ -502,6 +576,8 @@ class Store:
             "captured_at": iso(version.captured_at),
             "label": version.label,
             "reason": version.reason,
+            **({"note": version.note} if version.note else {}),
+            **({"pinned": True} if version.pinned else {}),
             "files": {rel: {"size": ref.size, "sha256": ref.sha256} for rel, ref in sorted(files.items())},
         }
         with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
@@ -588,6 +664,18 @@ class Store:
     def remove_artwork(self, kind: str, title_id: str) -> None:
         for ext in IMAGE_TYPES:
             (self.artwork_root / kind / f"{title_id}{ext}").unlink(missing_ok=True)
+
+    # ------------------------------------------------------------------ the web interface's choices
+
+    def prefs(self) -> dict:
+        return {key: json.loads(value) for key, value in self.db.execute("SELECT key, value FROM prefs")}
+
+    def set_prefs(self, values: dict) -> None:
+        self.db.executemany(
+            "INSERT INTO prefs (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [(key, json.dumps(value)) for key, value in values.items()],
+        )
+        self.db.commit()
 
     # ------------------------------------------------------------------ what happened
 

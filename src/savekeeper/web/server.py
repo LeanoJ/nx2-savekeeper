@@ -25,7 +25,9 @@ from savekeeper import __version__
 from savekeeper.web import unss_api
 from savekeeper.backup import backup
 from savekeeper.config import Config
+from savekeeper.export import bundle_name, write_bundle
 from savekeeper.lock import Busy, DataLock
+from savekeeper.messages import language, say
 from savekeeper.notify import Notifier
 from savekeeper.remote import RemoteError, connect
 from savekeeper.restore import (
@@ -39,7 +41,8 @@ from savekeeper.restore import (
     user_folders,
 )
 from savekeeper.retention import why_kept
-from savekeeper.store import IMAGE_TYPES, SetRow, Store, Version, iso, now_utc, safe_name
+from savekeeper.store import ARTWORK_KINDS, IMAGE_TYPES, SetRow, Store, Version, iso, now_utc, safe_name
+from savekeeper.titledb import STATE_KEY, TitleDbError, lookup
 
 log = logging.getLogger(__name__)
 
@@ -49,11 +52,34 @@ STATIC = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/console-sync.js": ("console-sync.js", "text/javascript; charset=utf-8"),
     "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "/strings.js": ("strings.js", "text/javascript; charset=utf-8"),
+    # to install the page as an app (a PWA); browsers offer that over HTTPS only
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
 }
 UPLOAD_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 MAX_UPLOAD = 8 << 20
+MAX_NAME = 120  # characters of a name given by hand
+MAX_NOTE = 200  # characters of a version's note
 WARNING_KINDS = ("new-folder", "shrunk", "error", "stale")
 OWN_KINDS = re.compile(r"^(save|saves|lfs-save.*|lfs-saves.*|save-lfs.*)$", re.IGNORECASE)
+# What the page lets you choose about how it looks, with the defaults. They are kept in the
+# database, so every browser shows the same.
+#   art_style   "covers": game cases (a cover, else the icon on a case); "icons": square tiles
+#               (the icon, else the cover)
+#   show_hosts  show the host games (the copies of /nx2/.donor-saves); they are backed up either way
+#   sort        the shelf's order: "recent" (last changed first), "name", "versions" or "size"
+#   language    "en" or "de", for the page, the warnings and the notifications
+#   title_lookup  look up unknown games in the title database (TITLE_DB_URL) after each backup
+PREFS: dict[str, tuple[Any, Callable[[Any], bool]]] = {
+    "art_style": ("covers", lambda value: value in ("covers", "icons")),
+    "show_hosts": (False, lambda value: isinstance(value, bool)),
+    "sort": ("recent", lambda value: value in ("recent", "name", "versions", "size")),
+    "language": ("en", lambda value: value in ("en", "de")),
+    "title_lookup": (False, lambda value: isinstance(value, bool)),
+}
 
 
 def kind_label(kind: str) -> str:
@@ -96,7 +122,7 @@ class Jobs:
             try:
                 job["result"] = work()
                 job["state"] = "done"
-            except (RestoreError, RemoteError, Busy) as exc:
+            except (RestoreError, RemoteError, Busy, TitleDbError) as exc:
                 job["error"], job["state"] = str(exc), "failed"
             except Exception as exc:  # report it on the page, keep the server alive
                 log.error("job %s failed:\n%s", kind, traceback.format_exc())
@@ -126,6 +152,8 @@ def version_json(version: Version, keep: str | None = None, changed: int | None 
         "bytes": version.bytes,
         "keep": keep,
         "changed": changed,
+        "pinned": version.pinned,
+        "note": version.note,
     }
 
 
@@ -146,6 +174,13 @@ def set_json(store: Store, row: SetRow) -> dict:
 
 def games_json(store: Store) -> dict:
     names = store.titles()
+    settings = store.title_settings()
+    pinned = dict(
+        store.db.execute(
+            "SELECT s.title_id, COUNT(*) FROM versions v JOIN save_sets s ON s.key = v.set_key "
+            "WHERE v.pinned = 1 AND s.title_id IS NOT NULL GROUP BY s.title_id"
+        ).fetchall()
+    )
     open_warnings: dict[str, int] = {}
     for event in store.events(limit=500, open_only=True, kinds=WARNING_KINDS):
         if event.title_id:
@@ -157,9 +192,19 @@ def games_json(store: Store) -> dict:
         if row.title_id is None:
             extras.append(entry)
             continue
+        own = settings.get(row.title_id, {})
         game = games.setdefault(
             row.title_id,
-            {"title_id": row.title_id, "name": names.get(row.title_id), "sets": [], "warnings": open_warnings.get(row.title_id, 0)},
+            {
+                "title_id": row.title_id,
+                "name": names.get(row.title_id),
+                "found_name": store.found_name(row.title_id),
+                "custom_name": bool(own.get("name")),
+                "hidden": bool(own.get("hidden")),
+                "pinned": pinned.get(row.title_id, 0),
+                "sets": [],
+                "warnings": open_warnings.get(row.title_id, 0),
+            },
         )
         game["sets"].append(entry)
     activity = _activity(store)
@@ -168,6 +213,11 @@ def games_json(store: Store) -> dict:
         art = store.artwork(title_id)
         game["artwork"] = f"/api/artwork/{title_id}?v={int(art.stat().st_mtime)}" if art else None
         game["artwork_kind"] = art.parent.name if art else None
+        # Every picture there is, so the page can pick by the chosen style.
+        game["art"] = {}
+        for kind in ARTWORK_KINDS:
+            if path := store.artwork_file(kind, title_id):
+                game["art"][kind] = f"/api/artwork/{title_id}?kind={kind}&v={int(path.stat().st_mtime)}"
         latest = [s["latest"] for s in game["sets"] if s["latest"]]
         game["last_change"] = max((v["captured_at"] for v in latest), default=None)
         game["versions"] = sum(s["versions"] for s in game["sets"])
@@ -305,8 +355,66 @@ def status_json(store: Store, cfg: Config, jobs: Jobs) -> dict:
         },
         "notifications": {"targets": [t.kind for t in Notifier(cfg).targets], "events": cfg.notify_on, "stale_days": cfg.notify_stale_days},
         "stored_bytes": stored_bytes(store),
+        "export": {"dir": cfg.export_dir, "keep": cfg.export_keep, "every_hours": cfg.export_every_hours},
+        "title_lookup": store.prefs().get(STATE_KEY),
+        "title_db_host": urllib.parse.urlparse(cfg.title_db_url).hostname or "",
         "jobs": jobs.running(),
     }
+
+
+def prefs_json(store: Store) -> dict:
+    stored = store.prefs()
+    return {key: stored[key] if key in stored and valid(stored[key]) else default for key, (default, valid) in PREFS.items()}
+
+
+def checked_prefs(body: Any) -> dict:
+    if not isinstance(body, dict):
+        raise ValueError("send the settings as an object")
+    for key, value in body.items():
+        if key not in PREFS:
+            raise ValueError(f"there is no setting {key!r}")
+        if not PREFS[key][1](value):
+            raise ValueError(f"{key} can't be {value!r}")
+    return body
+
+
+def title_changes(store: Store, title_id: str, body: Any) -> None:
+    """A name of your own (empty: the found one again) and whether the game is hidden."""
+    if not isinstance(body, dict):
+        raise ValueError("send an object")
+    if not store.db.execute("SELECT 1 FROM save_sets WHERE title_id = ? LIMIT 1", (title_id,)).fetchone():
+        raise LookupError("no such game")
+    if "name" in body:
+        name = body["name"]
+        if name is not None and not isinstance(name, str):
+            raise ValueError("name must be text")
+        name = " ".join((name or "").split())
+        if len(name) > MAX_NAME:
+            raise ValueError(f"a name can have at most {MAX_NAME} characters")
+        store.set_custom_name(title_id, name or None)
+    if "hidden" in body:
+        if not isinstance(body["hidden"], bool):
+            raise ValueError("hidden must be true or false")
+        store.set_hidden(title_id, body["hidden"])
+
+
+def version_changes(store: Store, version_id: int, body: Any) -> dict:
+    """Pin a version (kept whatever the tiers say) or give it a note."""
+    if not isinstance(body, dict):
+        raise ValueError("send an object")
+    if store.version(version_id) is None:
+        raise LookupError("no such version")
+    pinned, note = body.get("pinned"), body.get("note")
+    if pinned is not None and not isinstance(pinned, bool):
+        raise ValueError("pinned must be true or false")
+    if note is not None:
+        if not isinstance(note, str):
+            raise ValueError("note must be text")
+        note = " ".join(note.split())
+        if len(note) > MAX_NOTE:
+            raise ValueError(f"a note can have at most {MAX_NOTE} characters")
+    store.update_version(version_id, pinned=pinned, note=note)
+    return version_json(store.version(version_id))  # type: ignore[arg-type]
 
 
 def events_json(store: Store) -> dict:
@@ -424,9 +532,15 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(version_files_json(store, int(match[1])))
             elif match := re.fullmatch(r"/api/versions/(\d+)/zip", path):
                 self._zip(int(match[1]))
+            elif path == "/api/export":
+                self._export(query.get("set", []))
             elif match := re.fullmatch(r"/api/artwork/([0-9a-f]{16})", path):
+                kind = query.get("kind", [""])[0]
+                if kind and kind not in ARTWORK_KINDS:
+                    self._error(400, f"kind must be one of {', '.join(ARTWORK_KINDS)}")
+                    return
                 with self._store() as store:
-                    art = store.artwork(match[1])
+                    art = store.artwork_file(kind, match[1]) if kind else store.artwork(match[1])
                 if art is None:
                     self._error(404, "no picture")
                 else:
@@ -435,6 +549,9 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/events":
                 with self._store() as store:
                     self._json(events_json(store))
+            elif path == "/api/prefs":
+                with self._store() as store:
+                    self._json(prefs_json(store))
             elif match := re.fullmatch(r"/api/jobs/(\d+)", path):
                 job = self.server.jobs.get(int(match[1]))
                 self._json(job) if job else self._error(404, "no such job")
@@ -473,10 +590,27 @@ class Handler(BaseHTTPRequestHandler):
                 with self._store() as store:
                     store.set_artwork("custom", match[1], data, ext)
                 self._json({"ok": True})
+            elif path == "/api/titles/lookup":
+                job = self.server.jobs.start("lookup", self._run_lookup, title="Look up names")
+                self._json(job, 202)
+            elif match := re.fullmatch(r"/api/titles/([0-9a-f]{16})", path):
+                body = self._json_body()
+                with self._store() as store:
+                    title_changes(store, match[1], body)
+                self._json({"ok": True})
+            elif match := re.fullmatch(r"/api/versions/(\d+)", path):
+                body = self._json_body()
+                with self._store() as store:
+                    self._json(version_changes(store, int(match[1]), body))
             elif match := re.fullmatch(r"/api/events/(\d+)/dismiss", path):
                 with self._store() as store:
                     store.dismiss_event(int(match[1]))
                 self._json({"ok": True})
+            elif path == "/api/prefs":
+                changes = checked_prefs(self._json_body())
+                with self._store() as store:
+                    store.set_prefs(changes)
+                    self._json(prefs_json(store))
             elif path == "/api/check":
                 if self.server.daemon is not None:
                     self.server.daemon.wake.set()
@@ -486,12 +620,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not notifier.configured:
                     self._error(400, "no NOTIFY_URLS are set")
                     return
-                errors = notifier.send("test", "nx2-savekeeper", "Test notification: notifications work.")
+                with self._store() as store:
+                    lang = language(store)
+                errors = notifier.send("test", "nx2-savekeeper", say(lang, "test"))
                 self._json({"ok": not errors, "errors": errors})
             else:
                 self._error(404, "not found")
         except ValueError as exc:
             self._error(400, f"bad request: {exc}")
+        except LookupError as exc:
+            self._error(404, str(exc))
         except (BrokenPipeError, ConnectionResetError):
             pass
 
@@ -517,6 +655,16 @@ class Handler(BaseHTTPRequestHandler):
             "new_versions": [{"title": r.title, "kind": r.kind, "label": r.label} for r in outcome.report.new_versions],
             "warnings": [w.message for w in outcome.warnings],
         }
+
+    def _run_lookup(self) -> dict:
+        with Store(self.server.cfg.data_dir) as store:
+            try:
+                result = lookup(self.server.cfg, store, force=False)
+            except TitleDbError as exc:
+                store.set_prefs({STATE_KEY: {"at": iso(now_utc()), "error": str(exc)}})
+                raise
+            store.set_prefs({STATE_KEY: {"at": iso(now_utc()), "error": None, **result}})
+            return result
 
     def _start_write(self, action: str, body: dict) -> dict:
         cfg = self.server.cfg
@@ -544,13 +692,15 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         plan = copy(cfg, store, remote, row, version, to_kind, user=user, extra=extra, apply=apply)
                 if plan.done:
-                    title = store.title_name(row.title_id) if row.title_id else row.remote_path
-                    what = (
-                        f"Restored {title} ({row.kind}) to {version.label}"
+                    title = (store.title_name(row.title_id) if row.title_id else None) or row.title_id or row.remote_path
+                    lang = language(store)
+                    message = (
+                        say(lang, "restored", title=title, kind=row.kind, label=version.label, count=len(plan.write))
                         if action == "restore"
-                        else f"Copied {title} {row.kind} {version.label} into {plan.target.kind}"
+                        else say(lang, "copied", title=title, kind=row.kind, label=version.label,
+                                 target=plan.target.kind, count=len(plan.write))
                     )
-                    store.add_event(action, f"{what}: {len(plan.write)} file(s) written", row.title_id, plan.target.key)
+                    store.add_event(action, message, row.title_id, plan.target.key)
                 return plan_json(plan)
 
         verb = "Restore" if action == "restore" else "Copy"
@@ -564,22 +714,38 @@ class Handler(BaseHTTPRequestHandler):
             row = store.set_row(version.set_key)
             title = (store.title_name(row.title_id) if row and row.title_id else None) or (row.title_id if row else "") or "save"
             name = f"{safe_name(title)} - {row.kind if row else 'save'} - {version.label}.zip"
-            with tempfile.SpooledTemporaryFile(max_size=32 << 20) as buffer:
+            with tempfile.SpooledTemporaryFile(max_size=32 << 20, dir=store.staging_root) as buffer:
                 store.write_zip(version, buffer, {"title": title, "title_id": row.title_id if row else None,
                                                    "folder": row.kind if row else None, "console_path": row.remote_path if row else None})
-                size = buffer.tell()
-                buffer.seek(0)
-                self.send_response(200)
-                self.send_header("Content-Type", "application/zip")
-                self.send_header("Content-Length", str(size))
-                ascii_name = name.encode("ascii", "replace").decode().replace("?", "_").replace('"', "")
-                self.send_header(
-                    "Content-Disposition",
-                    f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{urllib.parse.quote(name)}",
-                )
-                self.end_headers()
-                while chunk := buffer.read(1 << 20):
-                    self.wfile.write(chunk)
+                self._send_zip(buffer, name)
+
+    def _export(self, keys: list[str]) -> None:
+        """The newest version of the chosen save folders (all of them if none are named) in one zip."""
+        with self._store() as store:
+            rows = store.sets()
+            if keys:
+                wanted = set(keys)
+                rows = [row for row in rows if row.key in wanted]
+            with tempfile.SpooledTemporaryFile(max_size=32 << 20, dir=store.staging_root) as buffer:
+                if not write_bundle(store, rows, buffer):
+                    raise LookupError("none of these save folders has a kept version")
+                self._send_zip(buffer, bundle_name(now_utc()))
+
+    def _send_zip(self, buffer: Any, name: str) -> None:
+        size = buffer.tell()
+        buffer.seek(0)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Length", str(size))
+        ascii_name = name.encode("ascii", "replace").decode().replace("?", "_").replace('"', "")
+        self.send_header(
+            "Content-Disposition",
+            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{urllib.parse.quote(name)}",
+        )
+        self.end_headers()
+        if self.command != "HEAD":
+            while chunk := buffer.read(1 << 20):
+                self.wfile.write(chunk)
 
 
 def start_web(cfg: Config, daemon: Any = None, host: str = "0.0.0.0") -> Server:

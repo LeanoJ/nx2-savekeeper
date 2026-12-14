@@ -6,7 +6,8 @@ A small Docker container, made for Unraid and just as happy with Docker Compose,
 
 - **Each file is stored once**, however many versions use it, so frequent backups cost little space.
 - **Versions are thinned out in tiers** that you set: every version for a week, then one a day, one a week and one a month.
-- **A web interface** shows your games with their covers. You can download, restore or copy any version from there.
+- **A web interface** shows your games with their covers, in English or German. You can download, restore or copy any version from there, pin the ones that matter, rename and hide games, and install it on your phone like an app.
+- **Zip copies to a second place**, if you like: once a day, the newest save of every game in one zip file, into a folder of your choice.
 - **Warnings** tell you when a game seems to have started over, for example after you switch from the game loader to LayeredFS.
 - **Notifications** go to Home Assistant, ntfy, Discord, Gotify or any webhook.
 
@@ -29,12 +30,13 @@ Set `UNSS_ENABLED=true` to accept [uNSS](https://github.com/prodeveloper0/uNSS) 
 - [The web interface](#the-web-interface)
 - [Warnings](#warnings)
 - [Notifications](#notifications)
+- [Zip copies to a second place](#zip-copies-to-a-second-place)
 - [Settings](#settings)
 - [Where the backups are](#where-the-backups-are)
 - [Restoring a save](#restoring-a-save)
 - [Copying a save into another folder](#copying-a-save-into-another-folder)
 - [Other commands](#other-commands)
-- [Upgrading from 0.1](#upgrading-from-01)
+- [Updating](#updating)
 - [Running without Docker](#running-without-docker)
 - [Limitations](#limitations)
 - [Development](#development)
@@ -49,7 +51,7 @@ Set `UNSS_ENABLED=true` to accept [uNSS](https://github.com/prodeveloper0/uNSS) 
 | `/nx2/.donor-saves/<title id>/` | the copies nx2-flow makes of a host (donor) game's own saves |
 | anything in `EXTRA_PATHS` | more folders you name, e.g. `/switch/JKSV` |
 
-Game names are found automatically, from nx2-flow's logs and the packages in `/nx2-flow/games`. The covers and icons nx2-flow keeps in `/nx2-flow/covers` and `/nx2-flow/cache` are fetched for the web interface.
+Game names are found automatically, from nx2-flow's logs and the packages in `/nx2-flow/games`. The covers and icons nx2-flow keeps in `/nx2-flow/covers` and `/nx2-flow/cache` are fetched for the web interface. Games nx2-flow doesn't name can be [looked up online](#names), and you can give any game a name of your own.
 
 The saves of games installed on the console itself live in the console's system memory, not on the SD card. They are out of reach for this tool.
 
@@ -61,7 +63,7 @@ The saves of games installed on the console itself live in the console's system 
    - **changed:** a new version is recorded. Each file is stored compressed under its SHA-256 checksum, so a file that is the same in many versions is stored only once.
    - **unchanged:** nothing new is written.
 4. `current/` always holds the newest state of every save folder as plain files.
-5. After each backup, versions the retention tiers no longer need are removed, and stored files that no version uses any more are deleted.
+5. After each backup, versions the retention tiers no longer need are removed (never a [pinned](#the-web-interface) one), and stored files that no version uses any more are deleted.
 6. It checks for signs of lost progress ([warnings](#warnings)) and sends [notifications](#notifications) if you set them up.
 
 To back up after playing, switch on nx2-flow's FTP server or open its Transfer screen. The container notices within `POLL_SECONDS`. You can also press **Back up now** in the web interface.
@@ -101,8 +103,10 @@ The files in the backup folder belong to `nobody:users` (PUID 99, PGID 100), lik
 
 The web interface runs inside the container on `WEB_PORT` (default 8080). It shows:
 
-- **Your games as a shelf of covers.** The console's own covers are used. Games without one get their icon, or a coloured card with their initials. Under each cover, a strip of 30 ticks shows on which of the last 30 days the save changed.
-- **A game's versions**, newest first, for each of its save folders. Each version shows how many files changed, and whether it was kept as the day's, week's or month's last.
+- **Your games as a shelf of covers.** The console's own covers are used. Games without one get their icon, or a coloured card with their initials. A cover that isn't shaped like a game case is shown whole, on a blurred copy of itself, instead of being cut off. Under each cover, a strip of 30 ticks shows on which of the last 30 days the save changed.
+- **A game's versions**, newest first, for each of its save folders. Each version shows how many files changed, its note if you gave it one, and whether it is pinned or was kept as the day's, week's or month's last.
+
+Above the shelf you can **sort** the games (last changed, name, most versions, largest) and **filter** them: those started with the game loader or through LayeredFS, those with a pinned version, those with a warning. Press `/` to search.
 
 What you can do from there:
 
@@ -113,11 +117,32 @@ What you can do from there:
 | **Download as zip** | the version's files as they are on the console, plus `_savekeeper.json` with each file's checksum |
 | **Restore** | compares the version with the console, shows what would be written, then writes it on your confirmation |
 | **Copy** | puts the version into another save folder of the same game, with the same preview first |
+| **Pin** | the version is kept whatever the [retention tiers](#settings) say, until you unpin it |
+| **Note** | a few words of your own on a version, e.g. *before the last boss*. It goes into the version's zip too. |
+| **Download saves** (top right) | the newest version of the games you tick, in one zip file with a folder per game |
+| **Rename** | a name of your own for the game. It wins over the one found on the console, and from the next backup on, the game's folder under `current/` is named after it too. Clear it to go back. |
+| **Hide** | takes the game off the shelf. It is still backed up; *Settings › Hidden games* brings it back. |
 | **Change cover** | upload a picture, or drop one on the cover. **Use the console's cover** undoes it. |
 
 Restore, copy and confirmed console transfers can write to the console. Only an explicitly enabled automatic link can write during a TTX backup.
 
+The settings button (top right) also chooses how the page looks. Your choices are kept in `savekeeper.db`, so every browser shows the same:
+
+- **Language:** English or Deutsch, for the page, the warnings and the notifications. The command line stays in English.
+- **Pictures:** *Game cases* (covers, as above) or *Icons*: square tiles with each game's icon, like the console's menu, which look more alike when not every game has a cover.
+- **Show host games:** off by default. Host games are the copies nx2-flow makes of the saves of the installed games it borrows to run others (`/nx2/.donor-saves`). Often their names can't be found, and what you play in those games from the console's menu is kept in the console's memory, not in these copies. They are backed up either way; set `INCLUDE_DONOR_SAVES=false` to stop that.
+- **Hidden games:** the games you hid, each with a button to show it again.
+- **Look up unknown games online:** see [Names](#names).
+
 The web interface has no login of its own. Set `WEB_PASSWORD` to ask for a password (any user name works), or keep the port to your own network. Set `WEB_PORT=0` to turn it off.
+
+### Names
+
+Off by default. Switched on under *Settings › Look up unknown games online*, games that nx2-flow doesn't name (or names only from a file's name) are looked up in a title database after each backup: by default [blawar/titledb](https://github.com/blawar/titledb)'s list of eShop titles, fetched from `raw.githubusercontent.com` at most once a week (a large file, read piece by piece and kept as a small index in `titledb/`). A game without any picture also gets the database's icon. Names found on the console come first, and a name you gave wins over both. `TITLE_DB_URL` points it at another copy, such as a file of your own (`file:///data/my-titles.json`, a JSON object of title ids and names is enough).
+
+### On your phone
+
+The page can be added to a phone's home screen and then opens like an app, without the browser's bars. In Safari: *Share › Add to Home Screen*. Chrome and Edge offer *Install app* only when the page comes over HTTPS, for example through a reverse proxy (Nginx Proxy Manager, Traefik, Caddy) or a Tailscale address; over plain `http://` you get a home-screen shortcut instead.
 
 ## Warnings
 
@@ -147,9 +172,25 @@ Set `NOTIFY_URLS` to one or more addresses, separated by commas. The kind of eac
 - **stale:** no backup has succeeded for `NOTIFY_STALE_DAYS` days.
 - **backups:** every backup that kept a new version.
 
-The default is `warnings,errors,stale`. To test, run `savekeeper notify-test`, or use **Send a test notification** under the ⓘ button in the web interface.
+The default is `warnings,errors,stale`. To test, run `savekeeper notify-test`, or use **Send a test notification** under the settings button in the web interface.
 
 In Home Assistant, a webhook trigger in an automation receives the JSON. For example, `{{ trigger.json.message }}` gives the text to pass on to your phone.
+
+## Zip copies to a second place
+
+Set `EXPORT_DIR` to a folder inside the container and mount a folder of yours there (another disk, a share that is backed up itself, a cloud-synced folder). Then, every `EXPORT_EVERY_HOURS` (default 24) and only if a save changed since the last one, nx2-savekeeper writes a zip file there:
+
+```
+nx2-savekeeper_2026-12-13_21-14.zip
+  Example Game [0100aaaa0000b000]/save/...     the newest version of each save folder, as plain files
+  _savekeeper.json                             which game each folder belongs to, its console path, version and checksums
+```
+
+The newest `EXPORT_KEEP` (default 10) are kept. If the folder can't be written, you get one [notification](#notifications) of kind *errors*.
+
+With Docker Compose, add `- /some/folder:/export` under `volumes:` and `EXPORT_DIR=/export` to `.env`. On Unraid, fill in *Zip copies* (the folder on the server) and set *Zip copies folder* to `/export`.
+
+The same zip, for the games you choose, comes from **Download saves** in the web interface.
 
 ## Settings
 
@@ -179,6 +220,10 @@ All settings are environment variables.
 | `N_LAUNCHER` | `false` | also discover saves under /switch/n-launcher |
 | `WEB_PORT` | `8080` | the web interface's port (0: off) |
 | `WEB_PASSWORD` | empty | a password for the web interface |
+| `EXPORT_DIR` | empty | where to put [zip copies](#zip-copies-to-a-second-place) (an absolute path in the container; empty: off) |
+| `EXPORT_EVERY_HOURS` | `24` | how often to make a zip copy, if a save changed |
+| `EXPORT_KEEP` | `10` | how many zip copies to keep (0: all) |
+| `TITLE_DB_URL` | blawar/titledb's `US.en.json` | the title database for [names](#names), `https://…` or `file:///…` |
 | `ALWAYS_FETCH_BELOW_MB` | `32` | see [Limitations](#limitations) |
 | `CONNECT_TIMEOUT` / `TIMEOUT` | `3` / `30` | seconds |
 | `DATA_DIR` | `/data` | where the backups go inside the container |
@@ -186,7 +231,7 @@ All settings are environment variables.
 | `PUID` / `PGID` | `99` / `100` | who owns the files written to `/data` (the Compose file defaults to 1000) |
 | `UMASK` | `022` | file permissions mask |
 
-A tier set to `0` is off. With the defaults, a game played every day for a year keeps every version of the last week, then about 23 daily, 8 weekly and 9 monthly ones per save folder. Each version adds only the files that changed.
+A tier set to `0` is off. A pinned version is always kept. With the defaults, a game played every day for a year keeps every version of the last week, then about 23 daily, 8 weekly and 9 monthly ones per save folder. Each version adds only the files that changed.
 
 ## Where the backups are
 
@@ -199,7 +244,8 @@ data/
     3f/3f9c…e1.gz                    every stored file, once, named by its SHA-256
   artwork/
     cover/  icon/  custom/           pictures for the web interface
-  savekeeper.db                      versions, their files, warnings and runs (SQLite)
+  titledb/index.json                 the title database's names, if the lookup is on
+  savekeeper.db                      versions, their files, warnings, runs, names, pins and the web settings (SQLite)
   status.json                        what the service did last
 ```
 
@@ -267,7 +313,18 @@ In the web interface, the copy button on a version does the same.
 
 In the container, start each one with `docker exec nx2-savekeeper`. The service, the web interface and a command run by hand never work on the data at the same time: one waits for the other.
 
-## Upgrading from 0.1
+## Updating
+
+The image `ghcr.io/leanoj/nx2-savekeeper:latest` always has the newest version. To update:
+
+- **Docker Compose:** `docker compose pull && docker compose up -d`
+- **Unraid:** *Docker › Check for Updates*, then *apply update* on nx2-savekeeper.
+
+Your backups and settings stay in `/data`. A newer version brings `savekeeper.db` up to date by itself on its first start; nothing needs to be done by hand. Going back to an older version afterwards is not supported.
+
+From 0.2 to 0.3, new settings were added (`EXPORT_DIR`, `EXPORT_EVERY_HOURS`, `EXPORT_KEEP`, `TITLE_DB_URL`); all are optional. On Unraid, a container set up from the older template doesn't show them: add the ones you want in the container's form with *Add another Path, Port, Variable, Label or Device* (for zip copies: a *Path* with container path `/export` and a *Variable* `EXPORT_DIR` = `/export`).
+
+### From 0.1
 
 Version 0.1 kept each version as a zip file under `archive/`. On its first start, 0.2 moves their contents into `objects/` and removes the zips. This happens once and can take a minute for large saves.
 

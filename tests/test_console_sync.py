@@ -115,7 +115,9 @@ def test_jksv_http_and_client_profile_separation(client):
         ("Anna", "uNSS"),
     ]
     assert b"console-sync" in http("GET", "/")
-    assert b"Link slot" in http("GET", "/console-sync.js")
+    assert b"syncLinkSlot" in http("GET", "/console-sync.js")
+    strings = http("GET", "/strings.js").decode()
+    assert "Link slot" in strings and "Speicherplatz verknüpfen" in strings
 
 
 @pytest.mark.parametrize(
@@ -149,6 +151,36 @@ def test_backslash_entry_on_all_platforms(tmp_path):
     raw = archive({"saves/a_b": b"x"}).replace(b"saves/a_b", b"saves/a\\b")
     with Store(tmp_path) as store, pytest.raises(ValueError):
         unss.ingest(store, WHO, unss.issue(store, WHO), io.BytesIO(raw))
+
+
+def test_link_preserves_pins_and_preferences_during_sync_and_export(web, tmp_path):
+    from test_features import call
+
+    cfg, base, _ = web
+    cfg.unss_enabled = True
+    cfg.keep_all_days = cfg.keep_daily_days = cfg.keep_weekly_weeks = cfg.keep_monthly_months = 0
+    cfg.keep_min_versions = 1
+    call(base + "/api/prefs", "POST", {"art_style": "icons", "language": "de", "show_hosts": False})
+    call(base + "/api/titles/" + TITLE, "POST", {"name": "Familie"})
+    vid = call(base + "/api/versions?set=" + KEY)["versions"][0]["id"]
+    call(f"{base}/api/versions/{vid}", "POST", {"pinned": True, "note": "Original"})
+    with Store(cfg.data_dir) as store:
+        rev = push(store, {"0/progress.sav": b"from oled", "caption.sav": b"caption"})
+        bridge.pair(store, WHO, KEY, USER + "/")
+        bridge.act(store, cfg, WHO, command(store, "to-switch", resolve=True))
+        cfg.export_dir = str(tmp_path)
+        backup(cfg, store)
+    with Store(cfg.data_dir) as store:
+        assert store.version(vid).pinned and store.version(vid).note == "Original"
+        assert store.title_name(TITLE) == "Familie"
+        assert unss.latest(store, WHO) == rev
+        assert bridge.compare(store, WHO).state == "equal"
+        assert store.blob_bytes(unss.revision_files(store, rev)["saves/0/progress.sav"].sha256) == b"from oled"
+    prefs = call(base + "/api/prefs")
+    assert prefs["language"] == "de" and prefs["art_style"] == "icons" and not prefs["show_hosts"]
+    assert call(base + ROOT)["items"][0]["name"] == "Familie"
+    with zipfile.ZipFile(next(tmp_path.glob("nx2-savekeeper_*.zip"))) as z:
+        assert z.read(f"Familie [{TITLE}]/lfs-save/{USER}/0/progress.sav") == b"from oled"
 
 
 def test_full_roundtrip_and_conflicts(cfg, store, server, console):

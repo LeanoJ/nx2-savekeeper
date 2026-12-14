@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from savekeeper.messages import say
 from savekeeper.store import Store
 from savekeeper.sync import SetResult, SyncReport, human_size
 
@@ -28,7 +29,7 @@ class SaveWarning:
     data: dict = field(default_factory=dict)
 
 
-def detect(store: Store, report: SyncReport) -> list[SaveWarning]:
+def detect(store: Store, report: SyncReport, lang: str = "en") -> list[SaveWarning]:
     warnings: list[SaveWarning] = []
     by_title: dict[str, list[SetResult]] = {}
     for result in report.results:
@@ -51,9 +52,8 @@ def detect(store: Store, report: SyncReport) -> list[SaveWarning]:
                             "new-folder",
                             title_id,
                             result.key,
-                            f"{result.title} now saves in {result.kind}, which it didn't use before. Earlier "
-                            f"progress is in {source.kind} ({human_size(source.bytes)}). If the game started "
-                            f"from the beginning, copy {source.kind} into {result.kind}.",
+                            say(lang, "new_folder", title=result.title, kind=result.kind, from_kind=source.kind,
+                                size=human_size(source.bytes)),
                             {
                                 "from_key": source.key,
                                 "from_kind": source.kind,
@@ -74,8 +74,8 @@ def detect(store: Store, report: SyncReport) -> list[SaveWarning]:
                         "shrunk",
                         title_id,
                         result.key,
-                        f"{result.title} ({result.kind}) shrank from {human_size(result.previous_bytes)} to "
-                        f"{human_size(result.bytes)}. If progress is missing, restore the version before.",
+                        say(lang, "shrunk", title=result.title, kind=result.kind,
+                            before=human_size(result.previous_bytes), after=human_size(result.bytes)),
                         {"set_key": result.key, "previous_version_id": result.previous_version_id},
                     )
                 )

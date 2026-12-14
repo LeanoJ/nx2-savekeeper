@@ -17,6 +17,7 @@ from savekeeper import __version__
 from savekeeper.backup import backup
 from savekeeper.config import Config
 from savekeeper.lock import Busy
+from savekeeper.messages import language, say
 from savekeeper.notify import Notifier
 from savekeeper.remote import RemoteError, probe
 from savekeeper.store import Store, iso, now_utc, parse_iso
@@ -159,9 +160,10 @@ class Daemon:
         age = now_utc() - parse_iso(last["finished"])
         if age < timedelta(days=days):
             return
-        message = f"No backup of the console for {age.days} days. Switch on FTP or open the Transfer screen."
+        lang = language(self.store)
+        message = say(lang, "stale", days=age.days)
         self.store.add_event("stale", message)
-        self.notifier.send("stale", "nx2-savekeeper: no recent backup", message)
+        self.notifier.send("stale", say(lang, "stale_title"), message)
         self.status["stale_notified_run"] = last["id"]
 
     # ------------------------------------------------------------------ status.json

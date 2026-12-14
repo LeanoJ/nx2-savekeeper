@@ -2,10 +2,17 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#2b2d32">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="savekeeper">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>savekeeper</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -14,65 +21,69 @@
       <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect x="7" y="3" width="18" height="26" rx="3" class="shell"/><rect x="10" y="7" width="12" height="11" rx="1.5" class="label"/><rect x="11" y="22" width="10" height="3.5" rx="1" class="pins"/></svg>
       <span>savekeeper</span>
     </div>
-    <button class="console" id="console" type="button" title="Look for the console now">
-      <span class="dot" aria-hidden="true"></span><span id="console-text">Connecting…</span>
+    <button class="console" id="console" type="button" data-t-title="lookNow">
+      <span class="dot" aria-hidden="true"></span><span id="console-text" data-t="connecting">Connecting…</span>
     </button>
     <label class="search">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
-      <input id="search" type="search" placeholder="Find a game" autocomplete="off">
+      <input id="search" type="search" data-t-placeholder="findGame" placeholder="Find a game" autocomplete="off">
     </label>
     <button class="btn primary" id="backup" type="button">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>
-      <span>Back up now</span>
+      <span data-t="backupNow">Back up now</span>
     </button>
-    <button class="icon-btn" id="open-info" type="button" title="Storage, retention and notifications" aria-label="Storage, retention and notifications">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.6v.2"/></svg>
+    <button class="icon-btn" id="open-download" type="button" data-t-title="downloadSaves" data-t-label="downloadSaves" title="Download saves" aria-label="Download saves">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="1.5"/><path d="M5.5 10v8.5a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V10M10 14h4"/></svg>
+    </button>
+    <button class="icon-btn" id="open-info" type="button" data-t-title="settingsTitle" data-t-label="settings" title="Settings, storage and notifications" aria-label="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
     </button>
   </header>
 
   <main>
     <details id="console-sync" hidden>
-      <summary>Console sync <span id="sync-summary">OLED ↔ Switch 2</span></summary>
+      <summary><span data-t="syncTitle">Console sync</span> <span id="sync-summary">OLED ↔ Switch 2</span></summary>
       <div id="sync-controls">
-        <button type="button" class="btn small" id="sync-reload">Refresh</button>
-        <button type="button" class="btn small" id="sync-import">Import JKSV ZIP</button>
+        <button type="button" class="btn small" id="sync-reload" data-t="syncReload">Refresh</button>
+        <button type="button" class="btn small" id="sync-import" data-t="syncImportZip">Import JKSV ZIP</button>
       </div>
       <p role="status" id="sync-message"></p>
       <div id="sync-list"></div>
     </details>
     <section id="alerts" class="alerts" aria-live="polite"></section>
+    <div id="toolbar" class="toolbar" hidden></div>
     <section id="shelf" class="shelf" aria-label="Games"></section>
     <section id="hosts-wrap" class="more" hidden>
-      <h2>Host games <span class="hint">Copies nx2-flow made of the saves of the games it borrows to run others</span></h2>
+      <h2><span data-t="hostGames">Host games</span> <span class="hint" data-t="hostGamesHint"></span></h2>
       <div id="hosts" class="shelf small"></div>
     </section>
     <section id="empty-wrap" class="more" hidden>
-      <h2>No saves yet <span class="hint">Save folders that are empty on the console</span></h2>
+      <h2><span data-t="noSavesYet">No saves yet</span> <span class="hint" data-t="noSavesHint"></span></h2>
       <div id="empty" class="chips"></div>
     </section>
     <section id="extras-wrap" class="more" hidden>
-      <h2>Other folders</h2>
+      <h2 data-t="otherFolders">Other folders</h2>
       <div id="extras" class="chips"></div>
     </section>
-    <p id="first-run" class="first-run" hidden>
-      Nothing is backed up yet. Switch on FTP in nx2-flow or open its Transfer screen: the first backup starts within a minute.
-    </p>
+    <p id="first-run" class="first-run" hidden data-t="firstRun"></p>
   </main>
 
   <aside id="drawer" class="drawer" aria-hidden="true" aria-labelledby="d-title" role="dialog">
     <div class="drawer-backdrop" id="d-backdrop"></div>
     <div class="drawer-head">
-      <div class="d-cover" id="d-cover" title="Drop a picture here to use it as the cover"></div>
+      <div class="d-cover" id="d-cover" data-t-title="dropCover"></div>
       <div class="d-meta">
         <h1 id="d-title"></h1>
         <p class="d-id" id="d-id"></p>
         <div class="d-cover-actions">
-          <button class="link" id="d-cover-change" type="button">Change cover</button>
-          <button class="link" id="d-cover-reset" type="button" hidden>Use the console's cover</button>
+          <button class="link" id="d-rename" type="button" data-t="rename">Rename</button>
+          <button class="link" id="d-hide" type="button" data-t="hide">Hide</button>
+          <button class="link" id="d-cover-change" type="button" data-t="changeCover">Change cover</button>
+          <button class="link" id="d-cover-reset" type="button" hidden data-t="useConsoleCover">Use the console's cover</button>
           <input type="file" id="d-cover-file" accept="image/jpeg,image/png,image/webp" hidden>
         </div>
       </div>
-      <button class="icon-btn close" id="d-close" type="button" aria-label="Close">
+      <button class="icon-btn close" id="d-close" type="button" data-t-label="close" aria-label="Close">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
       </button>
     </div>
@@ -91,6 +102,7 @@
   </dialog>
 
   <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="/strings.js"></script>
   <script src="/app.js"></script>
   <dialog class="modal" id="sync-dialog"><div class="modal-inner"></div></dialog>
   <script src="/console-sync.js"></script>

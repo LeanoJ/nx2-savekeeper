@@ -8,14 +8,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+from fake_ttx import FakeTransferScreen
 from pyftpdlib.authorizers import DummyAuthorizer
 from pyftpdlib.handlers import FTPHandler
 from pyftpdlib.ioloop import IOLoop
 from pyftpdlib.servers import FTPServer
 
-from fake_ttx import FakeTransferScreen
+from savekeeper.backup import backup
 from savekeeper.config import Config
 from savekeeper.store import Store
+from savekeeper.web.server import start_web
 
 OOT = "0400486024DEC000"  # started with the game loader; named from its package's file name
 LFS = "0100AAAA0000B000"  # started through LayeredFS; named from layered-log.txt
@@ -103,6 +105,10 @@ def start_ftp(root: Path, mlsd: bool) -> Server:
         Handler.proto_cmds = {k: v for k, v in FTPHandler.proto_cmds.items() if k not in ("MLSD", "MLST")}
     Handler.authorizer = authorizer
     Handler.banner = "nx2-flow fake ftp"
+    if os.name == "nt":
+        # Each LIST or RETR opens a fresh loopback connection. Keep passive
+        # listeners outside Windows' default client port pool on repeated runs.
+        Handler.passive_ports = range(20000, 40000)
     # A previous fixture's shutdown must never close another server's sockets.
     server = FTPServer(("127.0.0.1", 0), Handler, ioloop=IOLoop())
     stopped = threading.Event()
@@ -162,3 +168,22 @@ def cfg(server: Server, tmp_path: Path) -> Config:
 def store(cfg: Config):
     with Store(cfg.data_dir) as opened:
         yield opened
+
+
+@pytest.fixture
+def web(console, tmp_path):
+    ftp = start_server("ftp-mlsd", console)
+    try:
+        cfg = make_config(ftp, tmp_path / "data")
+        # Bind atomically. Passive FTP connections can reuse a preselected port.
+        cfg.web_port = 0
+        with Store(cfg.data_dir) as store:
+            backup(cfg, store)
+        with start_web(cfg, host="127.0.0.1") as server:
+            cfg.web_port = server.server_port
+            try:
+                yield cfg, f"http://127.0.0.1:{cfg.web_port}", ftp
+            finally:
+                server.shutdown()
+    finally:
+        ftp.stop()

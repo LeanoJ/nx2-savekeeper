@@ -6,7 +6,7 @@
   KEEP_MONTHLY_MONTHS  the newest version of each month, for this many months
   KEEP_MIN_VERSIONS    the newest this many versions of each save folder, however old
 
-Days, weeks and months are counted in the local time zone (TZ)."""
+A version pinned in the web interface is always kept. Days, weeks and months are counted in the local time zone (TZ)."""
 
 from __future__ import annotations
 
@@ -42,6 +42,9 @@ def why_kept(versions: list[Version], cfg: Config, now: datetime) -> dict[int, s
     def keep(version: Version, reason: str) -> None:
         reasons.setdefault(version.id, reason)
 
+    for version in versions:
+        if version.pinned:
+            keep(version, "pinned")
     for version in versions[: max(1, cfg.keep_min_versions)]:
         keep(version, "newest")
     all_until = now - timedelta(days=cfg.keep_all_days)

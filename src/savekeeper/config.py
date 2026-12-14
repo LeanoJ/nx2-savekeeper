@@ -84,6 +84,13 @@ class Config:
     unss_enabled: bool = False
     unss_password: str = ""
     n_launcher: bool = False
+    # A zip of every save folder, written into this folder (inside the container) once every
+    # export_every_hours when something changed; the newest export_keep are kept. Empty: off.
+    export_dir: str = ""
+    export_keep: int = 10
+    export_every_hours: int = 24
+    # Where the optional title database comes from (turned on in the web interface).
+    title_db_url: str = "https://raw.githubusercontent.com/blawar/titledb/master/US.en.json"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
@@ -123,6 +130,10 @@ class Config:
             unss_enabled=_bool(env, "UNSS_ENABLED", False),
             unss_password=env.get("UNSS_PASSWORD", "") or "",
             n_launcher=_bool(env, "N_LAUNCHER", False),
+            export_dir=_text(env, "EXPORT_DIR", ""),
+            export_keep=_int(env, "EXPORT_KEEP", 10),
+            export_every_hours=_int(env, "EXPORT_EVERY_HOURS", 24, minimum=1),
+            title_db_url=_text(env, "TITLE_DB_URL", cls.title_db_url),
         )
 
     def validate(self, need_host: bool = True) -> None:
@@ -136,6 +147,10 @@ class Config:
         for event in self.notify_on:
             if event not in NOTIFY_EVENTS:
                 raise ConfigError(f"NOTIFY_ON may list {', '.join(NOTIFY_EVENTS)}, got {event!r}")
+        if self.export_dir and not self.export_dir.startswith("/"):
+            raise ConfigError(f"EXPORT_DIR must be an absolute path inside the container, got {self.export_dir!r}")
+        if not self.title_db_url.lower().startswith(("http://", "https://", "file:")):
+            raise ConfigError(f"TITLE_DB_URL must be an http(s):// or file: address, got {self.title_db_url!r}")
         if self.web_port > 65535:
             raise ConfigError(f"WEB_PORT must be a port number, got {self.web_port}")
 

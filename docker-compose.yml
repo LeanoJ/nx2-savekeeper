@@ -33,8 +33,14 @@ services:
       UNSS_ENABLED: ${UNSS_ENABLED:-false}
       UNSS_PASSWORD: ${UNSS_PASSWORD:-}
       N_LAUNCHER: ${N_LAUNCHER:-false}
+      EXPORT_DIR: ${EXPORT_DIR:-}
+      EXPORT_EVERY_HOURS: ${EXPORT_EVERY_HOURS:-24}
+      EXPORT_KEEP: ${EXPORT_KEEP:-10}
+      TITLE_DB_URL: ${TITLE_DB_URL:-https://raw.githubusercontent.com/blawar/titledb/master/US.en.json}
       TZ: ${TZ:-Etc/UTC}
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
     volumes:
       - ${DATA_PATH:-./data}:/data
+      # For daily zip copies to a second place: mount a folder here and set EXPORT_DIR=/export in .env.
+      # - /path/to/second/place:/export

@@ -39,25 +39,27 @@ Mit [uNSS 1.0.0](https://github.com/prodeveloper0/uNSS/releases/tag/1.0.0) **Pus
 
 ## Erstabgleich in der Weboberfläche
 
-1. OLED mit **Push to Server** sichern. Alternativ über **Console sync → Import JKSV ZIP** eine Sicherung mit den Spielstanddateien direkt im ZIP-Hauptverzeichnis importieren. Der Import ist eine neue OLED-Version auf dem Server. Er schreibt nichts auf eine Konsole. Für den Rückweg ist ein echter uNSS-Push erforderlich.
-2. Auf der Switch 2 nach Spielende **Back up now** ausführen. In **Console sync** auf **Refresh** klicken. **Link slot** bietet nur bekannte Slots derselben Title-ID an. Bei LayeredFS den richtigen 32-stelligen Benutzerordner auswählen. Ein Slot gehört genau einem OLED-Profil.
-3. Bei unterschiedlichen Erstständen bewusst die Quelle wählen. **To Switch 2** zeigt vor dem Schreiben auch die Dateien, die im Ziel entfallen. Savekeeper liest den Zielordner erneut, sichert ihn und stoppt bei Änderungen seit der Vorschau. Die Geschwisterprofile bleiben unangetastet.
-4. Fortschritt im Spiel kontrollieren, eine kleine sichtbare Änderung speichern, schließen und erneut sichern. Auf der OLED vor dem Rückweg einen frischen Push ausführen. Dann **To OLED → Allow one pull** wählen. Innerhalb von zehn Minuten auf der OLED **Pull from Server** ausführen. Das lädt **alle freigegebenen Spiele dieses Profils**. Bei nicht freigegebenen Spielen kann uNSS „Failed to pull from server“ melden. Die Ablehnung schützt die übrigen Spielstände.
-5. Ohne weiteren Spielfortschritt mit **Push to Server** zurückmelden. Erst gleiche Dateiinhalte ergeben **In sync**. Den Spielstand auf der OLED im Spiel kontrollieren. Solange etwas unklar ist, die Originalkopien behalten und die Automatik ausgeschaltet lassen.
+Die folgenden Schritte verwenden die deutschen Bezeichnungen. Unter **Settings → Display → Language** kannst du **Deutsch** auswählen. Der Bereich **Konsolenabgleich** erscheint, sobald der Container mit `UNSS_ENABLED=true` läuft.
+
+1. OLED mit **Push to Server** sichern. Alternativ über **Konsolenabgleich → JKSV-ZIP importieren** eine Sicherung mit den Spielstanddateien direkt im ZIP-Hauptverzeichnis importieren. Der Import ist eine neue OLED-Version auf dem Server. Er schreibt nichts auf eine Konsole. Für den Rückweg ist ein echter uNSS-Push erforderlich.
+2. Auf der Switch 2 nach Spielende **Jetzt sichern** ausführen. In **Konsolenabgleich** auf **Aktualisieren** klicken. **Speicherplatz verknüpfen** bietet nur bekannte Slots derselben Title-ID an. Bei LayeredFS den richtigen 32-stelligen Benutzerordner auswählen. Ein Slot gehört genau einem OLED-Profil.
+3. Bei unterschiedlichen Erstständen bewusst die Quelle wählen. **Zur Switch 2** zeigt vor dem Schreiben auch die Dateien, die im Ziel entfallen. Savekeeper liest den Zielordner erneut, sichert ihn und stoppt bei Änderungen seit der Vorschau. Die Geschwisterprofile bleiben unangetastet.
+4. Fortschritt im Spiel kontrollieren, eine kleine sichtbare Änderung speichern, schließen und erneut sichern. Auf der OLED vor dem Rückweg einen frischen Push ausführen. Dann **Zur OLED → Einmaligen Abruf erlauben** wählen. Innerhalb von zehn Minuten auf der OLED **Pull from Server** ausführen. Das lädt **alle freigegebenen Spiele dieses Profils**. Bei nicht freigegebenen Spielen kann uNSS „Failed to pull from server“ melden. Die Ablehnung schützt die übrigen Spielstände.
+5. Ohne weiteren Spielfortschritt mit **Push to Server** zurückmelden. Erst gleiche Dateiinhalte ergeben **Synchronisiert**. Den Spielstand auf der OLED im Spiel kontrollieren. Solange etwas unklar ist, die Originalkopien behalten und die Automatik ausgeschaltet lassen.
 
 ## Automatik im Alltag
 
-**Enable auto** pro getestetem Slot bei übereinstimmenden Kopien aktivieren. Der erste Abgleich und Konflikte bleiben manuell. Ein automatischer Transfer setzt dieselbe Dateiliste voraus und pausiert bei Dateien, die auf weniger als die Hälfte geschrumpft sind. Zeitstempel entscheiden nicht über die Richtung.
+**Automatik aktivieren** pro getestetem Slot bei übereinstimmenden Kopien aktivieren. Der erste Abgleich und Konflikte bleiben manuell. Ein automatischer Transfer setzt dieselbe Dateiliste voraus und pausiert bei Dateien, die auf weniger als die Hälfte geschrumpft sind. Zeitstempel entscheiden nicht über die Richtung.
 
 | Situation | Verhalten |
 |---|---|
-| Nur die OLED wurde gespielt | Nach erfolgreichem uNSS-Push den NX2-Flow-Transferbildschirm öffnen und den nächsten TTX-Backupdurchlauf abwarten. Savekeeper prüft und schreibt den Slot. Bei FTP ist **To Switch 2** erforderlich. |
-| Nur die Switch 2 wurde gespielt | Zuerst auf der OLED **Push to Server** ausführen. Danach auf der Switch 2 bei geschlossenem Spiel ein TTX-Backup starten. Es öffnet das Abruffenster für zehn Minuten. Jeder neue OLED-Upload hebt die Freigabe auf. Wenn die OLED weiterhin denselben Ausgangsstand hat, **Pull from Server** und danach **Push to Server** wählen. Bei FTP oder abgelaufener Freigabe **To OLED** manuell bestätigen. |
-| Beide wurden gespielt | **Both changed**. Beide Versionen bleiben verfügbar. Keine automatische Zusammenführung. Erst beide Kopien sichern und dann die gewünschte Richtung bestätigen. |
+| Nur die OLED wurde gespielt | Nach erfolgreichem uNSS-Push den NX2-Flow-Transferbildschirm öffnen und den nächsten TTX-Backupdurchlauf abwarten. Savekeeper prüft und schreibt den Slot. Bei FTP ist **Zur Switch 2** erforderlich. |
+| Nur die Switch 2 wurde gespielt | Zuerst auf der OLED **Push to Server** ausführen. Danach auf der Switch 2 bei geschlossenem Spiel ein TTX-Backup starten. Es öffnet das Abruffenster für zehn Minuten. Jeder neue OLED-Upload hebt die Freigabe auf. Wenn die OLED weiterhin denselben Ausgangsstand hat, **Pull from Server** und danach **Push to Server** wählen. Bei FTP oder abgelaufener Freigabe **Zur OLED** manuell bestätigen. |
+| Beide wurden gespielt | **Beide Spielstände geändert**. Beide Versionen bleiben verfügbar. Keine automatische Zusammenführung. Erst beide Kopien sichern und dann die gewünschte Richtung bestätigen. |
 | Kein Netz oder Ziel nicht erreichbar | Beide Konsolen können nacheinander online sein. Beim nächsten erfolgreichen Abgleich werden die vorhandenen Sicherungen erneut verglichen. Vor dem Weiterspielen die Übernahme prüfen. |
-| Download oder Schreibvorgang unterbrochen | Das Spiel vorerst geschlossen lassen. Beide Backups prüfen. Bei Bedarf die vorherige Switch-2-Version über **Restore** oder den OLED-Stand über **Backups → ZIP** und JKSV wiederherstellen. |
+| Download oder Schreibvorgang unterbrochen | Das Spiel vorerst geschlossen lassen. Beide Backups prüfen. Bei Bedarf die vorherige Switch-2-Version über **Wiederherstellen** oder den OLED-Stand über **Backups → ZIP** und JKSV wiederherstellen. |
 
-Der Transfer mehrerer Dateien ist nicht atomar. Eine abgebrochene Verbindung kann einen teilweise geschriebenen Spielstand hinterlassen. Ein Download allein bestätigt keine erfolgreiche Wiederherstellung. **Unlink** entfernt die Verbindung und ihre Vergleichsbasis, lässt die Sicherungen bestehen.
+Der Transfer mehrerer Dateien ist nicht atomar. Eine abgebrochene Verbindung kann einen teilweise geschriebenen Spielstand hinterlassen. Ein Download allein bestätigt keine erfolgreiche Wiederherstellung. **Trennen** entfernt die Verbindung und ihre Vergleichsbasis, lässt die Sicherungen bestehen.
 
 ## Technische Grenzen
 

@@ -12,15 +12,14 @@ import urllib.request
 import zipfile
 
 import pytest
+from conftest import DONOR, FOURTH, LFS, OOT, THIRD, USER, touch_later, write
 
-from conftest import FOURTH, LFS, OOT, THIRD, USER, make_config, start_server, touch_later, write
 from savekeeper.artwork import fetch_artwork
 from savekeeper.backup import backup
 from savekeeper.cli import main
 from savekeeper.remote import connect
 from savekeeper.restore import RestoreError, copy, find_one_set
 from savekeeper.store import Store
-from savekeeper.web.server import start_web
 
 # ---------------------------------------------------------------------- warnings
 
@@ -115,25 +114,6 @@ def test_copy_refuses_odd_targets(cfg, store, server):
 # ---------------------------------------------------------------------- the web interface
 
 
-@pytest.fixture
-def web(console, tmp_path):
-    ftp = start_server("ftp-mlsd", console)
-    try:
-        cfg = make_config(ftp, tmp_path / "data")
-        # Bind atomically. Passive FTP connections can reuse a preselected port.
-        cfg.web_port = 0
-        with Store(cfg.data_dir) as store:
-            backup(cfg, store)
-        with start_web(cfg, host="127.0.0.1") as server:
-            cfg.web_port = server.server_port
-            try:
-                yield cfg, f"http://127.0.0.1:{cfg.web_port}", ftp
-            finally:
-                server.shutdown()
-    finally:
-        ftp.stop()
-
-
 def call(url, method="GET", body=None, headers=None):
     data = json.dumps(body).encode() if isinstance(body, dict) else body
     request = urllib.request.Request(url, data=data, method=method, headers=headers or {})
@@ -154,7 +134,7 @@ def wait(base, job):
 
 
 def test_web_pages_and_games(web):
-    cfg, base, ftp = web
+    _cfg, base, _ftp = web
     assert b"savekeeper" in call(f"{base}/")
     assert b"function" in call(f"{base}/app.js")
     status = call(f"{base}/api/status")
@@ -175,7 +155,7 @@ def test_web_pages_and_games(web):
 
 
 def test_web_cover_upload(web):
-    cfg, base, ftp = web
+    _cfg, base, _ftp = web
     png = b"\x89PNG\r\n\x1a\n fake"
     assert call(f"{base}/api/artwork/{OOT.lower()}", "POST", png, {"Content-Type": "image/png"}) == {"ok": True}
     assert call(f"{base}/api/artwork/{OOT.lower()}") == png
@@ -189,8 +169,46 @@ def test_web_cover_upload(web):
         call(f"{base}/api/artwork/{OOT.lower()}")
 
 
+def test_web_offers_each_kind_of_picture(web, console):
+    _cfg, base, _ftp = web
+    write(console / "nx2-flow" / "covers" / f"{OOT}.jpg", b"\xff\xd8 oot cover")
+    write(console / "nx2-flow" / "cache" / f"{OOT}.jpg", b"\xff\xd8 oot icon")
+    assert wait(base, call(f"{base}/api/backup", "POST", {}))["state"] == "done"
+    games = {g["title_id"]: g for g in call(f"{base}/api/games")["games"]}
+    art = games[OOT.lower()]["art"]
+    assert set(art) == {"cover", "icon"} and games[OOT.lower()]["artwork_kind"] == "cover"
+    assert call(base + art["icon"]) == b"\xff\xd8 oot icon"
+    assert call(base + art["cover"]) == b"\xff\xd8 oot cover"
+    assert call(f"{base}/api/artwork/{OOT.lower()}") == b"\xff\xd8 oot cover"  # the best one
+    assert games[THIRD.lower()]["art"] == {}
+    with pytest.raises(urllib.error.HTTPError) as error:
+        call(f"{base}/api/artwork/{OOT.lower()}?kind=poster")
+    assert error.value.code == 400
+    with pytest.raises(urllib.error.HTTPError) as error:
+        call(f"{base}/api/artwork/{THIRD.lower()}?kind=icon")
+    assert error.value.code == 404
+
+
+def test_web_display_settings(web):
+    cfg, base, _ftp = web
+    defaults = {"art_style": "covers", "show_hosts": False, "sort": "recent", "language": "en", "title_lookup": False}
+    assert call(f"{base}/api/prefs") == defaults
+    assert call(f"{base}/api/prefs", "POST", {"show_hosts": True}) == {**defaults, "show_hosts": True}
+    chosen = {**defaults, "show_hosts": True, "art_style": "icons", "sort": "name", "language": "de"}
+    assert call(f"{base}/api/prefs", "POST", {"art_style": "icons", "sort": "name", "language": "de"}) == chosen
+    with Store(cfg.data_dir) as store:
+        assert store.prefs() == {"art_style": "icons", "show_hosts": True, "sort": "name", "language": "de"}
+    for bad in ({"art_style": "posters"}, {"show_hosts": "yes"}, {"theme": "dark"}, {"language": "fr"}, {"sort": 1}):
+        with pytest.raises(urllib.error.HTTPError) as error:
+            call(f"{base}/api/prefs", "POST", bad)
+        assert error.value.code == 400
+    assert call(f"{base}/api/prefs") == chosen
+    games = {g["title_id"]: g for g in call(f"{base}/api/games")["games"]}
+    assert games[DONOR.lower()]["host_only"] and not games[OOT.lower()]["host_only"]
+
+
 def test_web_jobs(web):
-    cfg, base, ftp = web
+    _cfg, base, ftp = web
     data = call(f"{base}/api/versions?set={OOT.lower()}/save")
     version_id = data["versions"][0]["id"]
     job = wait(base, call(f"{base}/api/restore", "POST", {"version_id": version_id, "apply": False}))
@@ -205,7 +223,7 @@ def test_web_jobs(web):
 
 
 def test_web_password(web):
-    cfg, base, ftp = web
+    cfg, base, _ftp = web
     cfg.web_password = "letmein"
     with pytest.raises(urllib.error.HTTPError) as error:
         call(f"{base}/api/status")
