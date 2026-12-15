@@ -17,9 +17,11 @@ By default, backups only read the console. Restore and copy require confirmation
 
 ## Optional OLED ↔ Switch 2 sync
 
-Set `UNSS_ENABLED=true` to accept [uNSS](https://github.com/prodeveloper0/uNSS) pushes on the web port and import JKSV ZIPs. **Console sync** links a distinct OLED nickname and title ID to an existing Switch 2 user and slot. The first transfer and conflicts require a choice. Each side is compared with the last equal backup. See the [German setup and recovery guide](docs/console-sync.md) and [client template](examples/uNSS/config.ini).
+Set `UNSS_ENABLED=true` to accept [uNSS](https://github.com/prodeveloper0/uNSS) pushes on the web port and import JKSV ZIPs. **Console sync** links a distinct OLED nickname and title ID to an existing Switch 2 user and slot. Different initial copies and conflicts require a choice.
 
-**Enable auto** is off per slot until you opt in with equal backups. During a TTX backup it can write an OLED change to the Switch 2, or approve a Switch 2 change for one OLED pull within 10 minutes. Push from the OLED before using Pull. The client restores all approved titles for that profile. A download is only confirmed by matching backup contents. FTP transfers require manual confirmation. OLED revisions are retained indefinitely. Before downgrading, keep a separate complete copy of the data directory because older versions cannot see references from OLED backups.
+**Profile sync (0.4.0)** is optional. In Console sync choose the OLED player and verify the Switch 2 user ID against known LayeredFS games. This enables matching links and prepares missing default slots for recognized games from the latest OLED backup. A background FTP backup can initialize a new game directory. Keep games closed until verification finishes. For existing titles use the NX2 Flow Transfer screen (TTX) or confirm **Sync now** once for all enabled games over FTP. Pause all profiles or exclude individual games in the same panel. Each side is compared with the last equal backup. See the [German setup and recovery guide](docs/console-sync.md) and [client template](examples/uNSS/config.ini).
+
+**Enable auto** can also be used independently per slot after the two backups match. During a TTX backup it can write an OLED change to the Switch 2, or approve a Switch 2 change for one OLED pull within 10 minutes. Push from the OLED before using Pull. The client restores all approved titles for that profile. A download is only confirmed by matching backup contents. Changes to existing slots over FTP require confirmation. OLED revisions are retained indefinitely. Before downgrading, keep a separate complete copy of the data directory because older versions cannot see references from OLED backups.
 
 > nx2-savekeeper is an independent project. It is not affiliated with nx2-flow, its authors or Nintendo.
 
@@ -126,7 +128,7 @@ What you can do from there:
 | **Hide** | takes the game off the shelf. It is still backed up; *Settings › Hidden games* brings it back. |
 | **Change cover** | upload a picture, or drop one on the cover. **Use the console's cover** undoes it. |
 
-Restore, copy and confirmed console transfers can write to the console. Only an explicitly enabled automatic link can write during a TTX backup.
+Restore, copy and confirmed console transfers can write to the console. An enabled profile can create a first save during backup. Existing saves can be updated by enabled links during a TTX backup or a confirmed foreground sync.
 
 The settings button (top right) also chooses how the page looks. Your choices are kept in `savekeeper.db`, so every browser shows the same:
 

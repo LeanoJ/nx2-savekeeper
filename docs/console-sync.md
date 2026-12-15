@@ -4,6 +4,18 @@ Für eine neu installierte OLED-Version mit leerem Spielstand kannst du ab Versi
 
 Savekeeper kann im Heimnetz die Serverrolle für [uNX Save Sync (uNSS)](https://github.com/prodeveloper0/uNSS) übernehmen. Ein separater uNSS-Server und FTP auf der OLED sind dafür nicht erforderlich. Der Abgleich betrifft Spielstände. Die Spiele müssen auf beiden Geräten bereits laufen.
 
+## Profilautomatik ab 0.4.0
+
+1. Sichere die OLED-Spielstände auf dem Server. Starte für jeden Switch-2-Benutzer mindestens ein bekanntes Spiel mit LayeredFS und sichere es einmal. So kann Savekeeper die Benutzerordner anzeigen. Für neue Spiele desselben Profils entfällt dieser Schritt.
+2. Öffne **Konsolenabgleich → Profil** und prüfe die vollständige Switch-2-Benutzer-ID anhand bekannter Spiele. Ein Spitzname allein identifiziert das Konto nicht. Speichere die Zuordnung einmal pro Person. Sie gilt für den Standardordner `lfs-save/<Benutzer-ID>`. Bereits verknüpfte, übereinstimmende Standardspielstände werden dabei für die Automatik aktiviert.
+3. Übertrage das vollständige Grundspiel nach `/nx2-flow/games/`. Für die Erkennung braucht Savekeeper die Basis-ID in eckigen Klammern im Dateinamen einer NSP-, XCI- oder NUP-Datei oder ein entpacktes Spiel mit `title_id` in `info.txt`. Ein Update allein reicht nicht. Prüfe Edition und Version selbst.
+4. Lass das Spiel geschlossen, bis Savekeeper **Synchronisiert** anzeigt. Bei einem neuen Titel kann bereits ein FTP-Backup den fehlenden Benutzerordner vorbereiten. Savekeeper prüft die OLED-Dateien, liest die Kopien zurück und prüft nach dem Umbenennen den gesamten Speicherplatz. Bei einem bestehenden Titel mit fehlendem Benutzerordner öffne den TTX-Transferbildschirm oder bestätige **Jetzt abgleichen**. Bereits angelegte leere Benutzerordner, andere Speichermodi, mehrere Slot-Varianten und früher gesicherte, inzwischen entfernte Spielstände werden übersprungen.
+5. Sind beide Spielstände vorhanden und unterschiedlich, wähle beim ersten Mal bewusst die Richtung. Bei Bedarf anschließend die Automatik für diesen Slot aktivieren. Bei identischen Kopien erfolgt die Aktivierung für neu verknüpfte Spiele automatisch. **Ausnehmen** stoppt die Automatik eines Spiels. **Automatik pausieren** gilt für alle Profile, Sicherungen laufen weiter. Eine getrennte Verbindung bleibt ausgenommen, bis du die Ausnahme entfernst.
+
+Bei FTP kann der Server laufende Spiele nicht erkennen. **Jetzt abgleichen** bestätigt einmal pro Durchlauf, dass alle Spiele geschlossen sind. Dieser Durchlauf kann alle aktivierten Spielstände aktualisieren. Lass die Spiele bis zum Abschluss geschlossen. Für den automatischen Abgleich bestehender Stände ohne Webbestätigung verwende TTX. Zum Übernehmen auf der OLED musst du weiterhin die passende App starten. Ein Hintergrunddienst wird nicht installiert.
+
+Bei einem abgebrochenen Ersttransfer kontrolliere das Ziel, bevor du spielst. Ein temporärer FTP-Ordner mit Präfix `.keeper-` oder ein unvollständiges TTX-Ziel kann zurückbleiben. Prüfe den Fehler im Ereignisprotokoll und beide Sicherungen vor einer erneuten Freigabe. Die Erkennung im Spiel selbst muss beim ersten Start geprüft werden.
+
 ## Vor dem ersten Test
 
 1. Die ursprünglichen Spielstände mit [JKSV](https://github.com/J-D-K/JKSV) pro Profil sichern und die Originalkopien separat auf dem PC aufbewahren. Prüfen, ob die Spielzeit und der Fortschritt stimmen. Das Originalsystem und ein getrenntes emuMMC führen eigene Spielstände.
@@ -51,12 +63,12 @@ Die folgenden Schritte verwenden die deutschen Bezeichnungen. Unter **Settings �
 
 ## Automatik im Alltag
 
-**Automatik aktivieren** pro getestetem Slot bei übereinstimmenden Kopien aktivieren. Der erste Abgleich und Konflikte bleiben manuell. Ein automatischer Transfer setzt dieselbe Dateiliste voraus und pausiert bei Dateien, die auf weniger als die Hälfte geschrumpft sind. Zeitstempel entscheiden nicht über die Richtung.
+**Automatik aktivieren** pro getestetem Slot bei übereinstimmenden Kopien aktivieren. Abweichende Erststände und Konflikte bleiben manuell. Ein automatischer Transfer setzt dieselbe Dateiliste voraus und pausiert bei Dateien, die auf weniger als die Hälfte geschrumpft sind. Zeitstempel entscheiden nicht über die Richtung.
 
 | Situation | Verhalten |
 |---|---|
-| Nur die OLED wurde gespielt | Nach erfolgreichem uNSS-Push den NX2-Flow-Transferbildschirm öffnen und den nächsten TTX-Backupdurchlauf abwarten. Savekeeper prüft und schreibt den Slot. Bei FTP ist **Zur Switch 2** erforderlich. |
-| Nur die Switch 2 wurde gespielt | Zuerst auf der OLED **Push to Server** ausführen. Danach auf der Switch 2 bei geschlossenem Spiel ein TTX-Backup starten. Es öffnet das Abruffenster für zehn Minuten. Jeder neue OLED-Upload hebt die Freigabe auf. Wenn die OLED weiterhin denselben Ausgangsstand hat, **Pull from Server** und danach **Push to Server** wählen. Bei FTP oder abgelaufener Freigabe **Zur OLED** manuell bestätigen. |
+| Nur die OLED wurde gespielt | Nach erfolgreichem uNSS-Push den NX2-Flow-Transferbildschirm öffnen und den nächsten TTX-Backupdurchlauf abwarten. Savekeeper prüft und schreibt den Slot. Bei FTP nutze **Jetzt abgleichen** oder **Zur Switch 2**. |
+| Nur die Switch 2 wurde gespielt | Zuerst auf der OLED **Push to Server** ausführen. Danach auf der Switch 2 bei geschlossenem Spiel ein TTX-Backup starten. Es öffnet das Abruffenster für zehn Minuten. Jeder neue OLED-Upload hebt die Freigabe auf. Wenn die OLED weiterhin denselben Ausgangsstand hat, **Pull from Server** und danach **Push to Server** wählen. Ohne bestätigten FTP-Abgleich oder bei abgelaufener Freigabe **Zur OLED** manuell bestätigen. |
 | Beide wurden gespielt | **Beide Spielstände geändert**. Beide Versionen bleiben verfügbar. Keine automatische Zusammenführung. Erst beide Kopien sichern und dann die gewünschte Richtung bestätigen. |
 | Kein Netz oder Ziel nicht erreichbar | Beide Konsolen können nacheinander online sein. Beim nächsten erfolgreichen Abgleich werden die vorhandenen Sicherungen erneut verglichen. Vor dem Weiterspielen die Übernahme prüfen. |
 | Download oder Schreibvorgang unterbrochen | Das Spiel vorerst geschlossen lassen. Beide Backups prüfen. Bei Bedarf die vorherige Switch-2-Version über **Wiederherstellen** oder den OLED-Stand über **Backups → ZIP** und JKSV wiederherstellen. |

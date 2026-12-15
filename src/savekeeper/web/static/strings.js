@@ -8,6 +8,20 @@ const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 const STRINGS = {
   en: {
+    profilePause: "Pause automatic sync",
+    profileResume: "Resume automatic sync",
+    profilePauseHint: "Backups continue during a pause. Automatic linking and transfers are suspended for every profile.",
+    profileTitle: "Profile · ",
+    profileOff: "Automatic sync off",
+    profileHint: "Identify the Switch 2 user by familiar games. New LayeredFS games can receive OLED saves on backup. Matching saves enable automatic sync. Differences require your choice. Turning this off also pauses linked games.",
+    profileAgree: "I checked this mapping and want to apply it to all matching games.",
+    profileExclude: "Exclude",
+    profileInclude: "Remove exclusion",
+    profilePaused: "Excluded from profile sync",
+    profileWait: "Waiting for a recognized game or an unambiguous LayeredFS slot.",
+    syncClosed: "Sync now",
+    syncClosedHint: "Close all games and keep the Switch 2 in transfer mode until done. Savekeeper backs up the console and can write enabled games over FTP. Conflicts stay unresolved.",
+    syncClosedConfirm: "All games closed · Sync",
     // OLED ↔ Switch 2
     syncInitial: "Choose first copy",
     syncConflict: "Both changed",
@@ -298,6 +312,20 @@ const STRINGS = {
   },
 
   de: {
+    profilePause: "Automatik pausieren",
+    profileResume: "Automatik fortsetzen",
+    profilePauseHint: "Während der Pause laufen Backups weiter. Automatische Verknüpfungen und Übertragungen sind für alle Profile angehalten.",
+    profileTitle: "Profil · ",
+    profileOff: "Automatik aus",
+    profileHint: "Wähle die Switch-2-ID anhand bekannter Spiele. Neue LayeredFS-Spiele können beim nächsten Backup den OLED-Stand erhalten. Gleiche Spielstände werden für die Automatik freigegeben. Bei Abweichungen entscheidest du. Ausschalten pausiert auch die Automatik verknüpfter Spiele.",
+    profileAgree: "Ich habe die Zuordnung geprüft und möchte diese Einstellung für alle passenden Spiele speichern.",
+    profileExclude: "Ausnehmen",
+    profileInclude: "Ausnahme entfernen",
+    profilePaused: "Von der Profilautomatik ausgenommen",
+    profileWait: "Warte auf ein erkennbares Spiel oder einen eindeutigen LayeredFS-Speicherplatz.",
+    syncClosed: "Jetzt abgleichen",
+    syncClosedHint: "Schließe alle Spiele und lasse die Switch 2 bis zum Abschluss im Transfermodus. Savekeeper sichert die Konsole und darf auch über FTP für freigegebene Spiele schreiben. Konflikte bleiben offen.",
+    syncClosedConfirm: "Alle Spiele geschlossen · Abgleichen",
     // OLED ↔ Switch 2
     syncInitial: "Ausgangsstand wählen",
     syncConflict: "Beide Spielstände geändert",

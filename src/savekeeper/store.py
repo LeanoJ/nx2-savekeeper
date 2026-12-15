@@ -52,6 +52,13 @@ CREATE TABLE IF NOT EXISTS console_links (
     base TEXT, offer TEXT, expires INTEGER, delivered INTEGER, state TEXT,
     PRIMARY KEY (player, title), UNIQUE(set_key, prefix COLLATE NOCASE)
 );
+CREATE TABLE IF NOT EXISTS sync_pause (id INTEGER PRIMARY KEY CHECK(id=1));
+CREATE TABLE IF NOT EXISTS sync_profiles (
+    player TEXT PRIMARY KEY, uid TEXT UNIQUE COLLATE NOCASE NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_exclusions (
+    player TEXT NOT NULL, title TEXT NOT NULL, PRIMARY KEY(player,title)
+);
 CREATE TABLE IF NOT EXISTS link_options (
     player TEXT NOT NULL, title TEXT NOT NULL, auto INTEGER DEFAULT 0, missing INTEGER DEFAULT 0,
     PRIMARY KEY (player, title)

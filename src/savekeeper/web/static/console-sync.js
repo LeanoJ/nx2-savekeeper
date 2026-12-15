@@ -58,6 +58,34 @@
     });
   };
 
+  function editProfile(item, profiles) {
+    const choices = h("select", {}, h("option", {value: ""}, t("profileOff")),
+      profiles.filter(p => !p.owner || p.owner === item.player).map(p =>
+        h("option", {value: p.uid, selected: p.uid === item.uid},
+          p.uid.slice(-8) + " · " + p.titles.slice(0, 3).join(", "))));
+    if (!item.uid) {
+      // Do not guess from a single available folder or a similar display name.
+      choices.value = "";
+    }
+    const uid = h("code", {});
+    choices.onchange = () => { uid.textContent = choices.value; };
+    choices.onchange();
+    const agree = h("input", {type: "checkbox"});
+    modal(t("profileTitle") + item.player, [
+      h("p", {}, t("profileHint")), field("Switch 2 · LayeredFS", choices), uid,
+      h("label", {}, agree, t("profileAgree")),
+    ], t("save"), () => {
+      if (!agree.checked) throw Error(t("syncCheck"));
+      return act(item, "profile", {uid: choices.value, confirm: true});
+    });
+  }
+
+  function closedSync() {
+    modal(t("syncClosed"), [h("p", {}, t("syncClosedHint"))], t("syncClosedConfirm"),
+      async () => finish(await api("/api/sync-closed", {method: "POST",
+        headers: {...headers, "Content-Type": "application/json"}, body: JSON.stringify({closed: true})})));
+  }
+
   function pair(item) {
     const choices = h("select", {}, h("option", {value: ""}, t("syncSelect")),
       item.targets.map((t, i) => h("option", {value: String(i)}, t.label)));
@@ -116,6 +144,11 @@
           await Promise.all([loadGames(), refresh()]);
         },
       }))];
+    if (item.uid || item.excluded) {
+      const label = t(item.excluded ? "profileInclude" : "profileExclude");
+      actions.push(button(label, () => modal(label, [h("p", {}, nameOf(item))], label,
+        () => act(item, "exclude", {exclude: !item.excluded, confirm: true}))));
+    }
     let status = t("syncWaiting");
     if (!l && item.targets.length) {
       status = t("syncUnlinked");
@@ -136,7 +169,7 @@
           else status += t(v.source === "Keeper" ? "keeperPullHint" : "syncPushHint");
         }
       }
-      if (l.auto || l.state === "equal") {
+      if (!item.excluded && (l.auto || l.state === "equal")) {
         actions.push(button(l.auto ? t("syncAutoOn") : t("syncEnableAuto"), () => modal(l.auto ? t("syncAutoOffTitle") : t("syncAutoOnTitle"), [
           h("strong", {}, nameOf(item)), h("code", {}, l.key + "/" + l.prefix),
           h("p", {}, l.auto ? t("syncAutoOffHint") :
@@ -150,17 +183,25 @@
       h("div", {}, h("strong", {}, nameOf(item)),
         h("small", {}, "OLED · " + when(v.at) + " · " + v.source + (item.switch_at ? "   /   Switch 2 · " + when(item.switch_at) : "")),
         h("small", {}, l ? l.key + "/" + l.prefix : item.title),
-        !l && !item.targets.length ? h("small", {}, t("syncSlotHint")) : null),
+        item.excluded ? h("small", {}, t("profilePaused")) :
+          !l && !item.targets.length ? h("small", {}, t(item.uid ? "profileWait" : "syncSlotHint")) : null),
       h("span", {class: "sync-state" + (["initial", "conflict", "missing"].includes(l?.state) ? " warn" : "")}, status),
       h("div", {class: "sync-actions"}, actions));
   }
 
   async function refresh() {
     try {
-      const {items} = await api(apiRoot);
+      const {items, profiles = [], paused} = await api(apiRoot);
+      const players = [...new Map(items.map(item => [item.player, item])).values()];
+      $("#sync-profiles").replaceChildren(...players.map(item =>
+        button(t("profileTitle") + item.player + " · " + (item.uid ? item.uid.slice(-8) : t("profileOff")),
+          () => editProfile(item, profiles))), items.length && !paused ? button(t("syncClosed"), closedSync, "primary") : "",
+        items.length ? button(t(paused ? "profileResume" : "profilePause"), () =>
+          modal(t(paused ? "profileResume" : "profilePause"), [h("p", {}, t("profilePauseHint"))],
+            t(paused ? "profileResume" : "profilePause"), () => act(items[0], "pause", {paused: !paused, confirm: true}))) : "");
       const conflicts = items.filter(i => i.link?.state === "conflict").length;
       $("#sync-summary").textContent = "OLED ↔ Switch 2 · " + t("syncCount", items.length, conflicts);
-      message.textContent = items.length ? t("syncCompared")
+      message.textContent = paused ? t("profilePauseHint") : items.length ? t("syncCompared")
         : t("syncEmpty", location.origin);
       list.replaceChildren(...items.map(row));
     } catch (e) { message.textContent = e.message; }

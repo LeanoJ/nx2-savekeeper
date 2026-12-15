@@ -52,6 +52,13 @@ def pair(store: Store, who: Who, key: str, prefix: str) -> None:
         (x["key"], x["prefix"]) == (key, prefix) for x in targets(store, who[1])
     ):
         raise ValueError("Choose a backed-up slot for the same title")
+    if key == who[1] + "/lfs-save":
+        uid = prefix.rstrip("/").lower()
+        if store.db.execute(
+            "SELECT 1 FROM sync_profiles WHERE (player=? AND uid<>?) OR (player<>? AND uid=?)",
+            (who[0], uid, who[0], uid),
+        ).fetchone():
+            raise ValueError("This slot disagrees with the saved profile")
     try:
         with store.db:
             store.db.execute(
@@ -154,6 +161,8 @@ def refresh(store: Store, who: Who) -> str | None:
 
 def overview(store: Store) -> list[dict]:
     result = []
+    profiles = dict(store.db.execute("SELECT player,uid FROM sync_profiles"))
+    excluded = set(store.db.execute("SELECT player,title FROM sync_exclusions").fetchall())
     for who in store.db.execute(
         "SELECT DISTINCT player,title FROM oled_versions ORDER BY player,title"
     ).fetchall():
@@ -164,6 +173,8 @@ def overview(store: Store) -> list[dict]:
         )
         item = {
             "player": who[0],
+            "uid": profiles.get(who[0]),
+            "excluded": tuple(who) in excluded,
             "title": who[1],
             "name": store.title_name(who[1]),
             "custom_name": store.custom_name(who[1]),
@@ -198,8 +209,11 @@ def download(store: Store, who: Who, revision: str, output, consume: bool) -> No
             store.db.execute("UPDATE console_links SET delivered=1 WHERE player=? AND title=?", who)
 
 
-def act(store: Store, cfg: Config, who: Who, body: dict, *, automatic: bool = False) -> dict:
+def act(store: Store, cfg: Config, who: Who, body: dict, *, automatic: bool = False, foreground_ftp: bool = False) -> dict:
     action = body.get("action")
+    if action in ("profile", "exclude", "pause"):
+        from savekeeper.profiles import configure
+        return configure(store, who, body)
     if action == "pair":
         pair(store, who, body.get("key"), body.get("prefix"))
         return {"ok": True}
@@ -208,6 +222,8 @@ def act(store: Store, cfg: Config, who: Who, body: dict, *, automatic: bool = Fa
         raise ValueError("Backups changed. Review the new comparison.")
     if action == "auto":
         enable = body.get("enable") is True
+        if enable and store.db.execute("SELECT 1 FROM sync_exclusions WHERE player=? AND title=?", who).fetchone():
+            raise ValueError("Remove this game's exclusion first")
         if enable and (c.state != "equal" or body.get("confirm") is not True):
             raise ValueError("Confirm a tested, matching pair first")
         with store.db:
@@ -229,6 +245,7 @@ def act(store: Store, cfg: Config, who: Who, body: dict, *, automatic: bool = Fa
             )
             store.db.execute(clause + " WHERE player=? AND title=?", who)
             if action == "unpair":
+                store.db.execute("INSERT OR IGNORE INTO sync_exclusions VALUES (?,?)", who)
                 store.db.execute("DELETE FROM link_options WHERE player=? AND title=?", who)
         return {"ok": True}
     if action not in ("to-oled", "to-switch") or body.get("confirm") is not True:
@@ -262,7 +279,7 @@ def act(store: Store, cfg: Config, who: Who, body: dict, *, automatic: bool = Fa
         with store.open_blob(ref.sha256) as data:
             if hashlib.file_digest(data, "sha256").hexdigest() != ref.sha256:
                 raise RestoreError("A backup is damaged. No changes were made.")
-    with connect(cfg, ["ttx"] if automatic else None) as remote:
+    with connect(cfg, (["ftp"] if foreground_ftp else ["ttx"]) if automatic else None) as remote:
         plan = WritePlan(row, "OLED", files={c.prefix + p: ref for p, ref in c.oled.items()})
         before = {c.prefix + p: ref for p, ref in c.switch.items()}
         _write(
@@ -283,8 +300,8 @@ def act(store: Store, cfg: Config, who: Who, body: dict, *, automatic: bool = Fa
     return {"ok": True, "written": len(plan.write), "removed": len(plan.extra)}
 
 
-def automatic_transfer(store: Store, cfg: Config, who: Who, direction: str) -> str | None:
-    """Only after a fresh TTX backup. Never automate a deletion or repeat an offer."""
+def automatic_transfer(store: Store, cfg: Config, who: Who, direction: str, *, foreground_ftp: bool = False) -> str | None:
+    """Only after a fresh foreground backup. Never automate a deletion or repeat an offer."""
     c = compare(store, who)
     if not c.auto or c.state != direction or not c.base or c.offer == c.token:
         return None
@@ -297,7 +314,7 @@ def automatic_transfer(store: Store, cfg: Config, who: Who, direction: str) -> s
         return None
     action = "to-switch" if direction == "oled" else "to-oled"
     try:
-        act(store, cfg, who, {"action": action, "token": c.token, "confirm": True}, automatic=True)
+        act(store, cfg, who, {"action": action, "token": c.token, "confirm": True}, automatic=True, foreground_ftp=foreground_ftp)
     except (ValueError, RestoreError, RemoteError, OSError) as exc:
         with store.db:
             store.db.execute("UPDATE link_options SET auto=0 WHERE player=? AND title=?", who)
@@ -308,7 +325,9 @@ def automatic_transfer(store: Store, cfg: Config, who: Who, direction: str) -> s
     return None
 
 
-def after_backup(store: Store, cfg: Config, report: SyncReport) -> list[str]:
+def after_backup(store: Store, cfg: Config, report: SyncReport, *, foreground_ftp: bool = False) -> list[str]:
+    from savekeeper.profiles import paused
+    allow_automatic = (report.protocol == "ttx" or foreground_ftp) and not paused(store)
     live = {r.key for r in report.results if r.status not in ("gone", "empty")}
     warnings = []
     for player, title, key in store.db.execute("SELECT player,title,set_key FROM console_links").fetchall():
@@ -327,10 +346,10 @@ def after_backup(store: Store, cfg: Config, report: SyncReport) -> list[str]:
                 store.db.execute("UPDATE link_options SET auto=0 WHERE player=? AND title=?", who)
         warning = refresh(store, who)
         # A background FTP server can also be present while a game is running.
-        if report.protocol == "ttx" and key in live and not warning:
+        if allow_automatic and key in live and not warning:
             direction = compare(store, who).state
             if direction in ("oled", "switch"):
-                warning = automatic_transfer(store, cfg, who, direction)
+                warning = automatic_transfer(store, cfg, who, direction, foreground_ftp=foreground_ftp)
         if warning:
             warnings.append(warning)
     return warnings

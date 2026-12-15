@@ -192,7 +192,8 @@ def admin(handler, url):
                         entry = index["titles"].get(item["title"])
                         if not item["name"] and isinstance(entry, list) and entry and isinstance(entry[0], str):
                             item["name"] = entry[0]
-            handler._json({"items": items})
+            from savekeeper.profiles import choices, paused
+            handler._json({"items": items, "profiles": choices(store), "paused": paused(store)})
     elif m := re.fullmatch(r"/api/console-sync/([a-f0-9]{32})\.(zip|sar)", path):
         key, fmt = m.groups()
         with tempfile.TemporaryFile(dir=cfg.data_dir) as output:

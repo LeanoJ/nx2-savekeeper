@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 
 from savekeeper.artwork import fetch_artwork
-from savekeeper import bridge
+from savekeeper import bridge, profiles
 from savekeeper.config import Config
 from savekeeper.export import periodic_export
 from savekeeper.lock import DataLock
@@ -76,6 +76,7 @@ def backup(
     force_fetch: bool = False,
     lock_wait: float = 0.0,
     notifier: Notifier | None = None,
+    foreground: bool = False,
 ) -> Outcome:
     """Back up everything now. Raises Busy if another backup or restore is running, RemoteError
     if the console can't be read (both after recording it)."""
@@ -90,6 +91,8 @@ def backup(
         try:
             with connect(cfg, protocols) as remote:
                 report = run_sync(cfg, store, remote, force_fetch=force_fetch)
+                if cfg.unss_enabled:
+                    profiles.reconcile(store, cfg, remote, report, foreground)
                 title_ids = {r.title_id for r in report.results if r.title_id}
                 try:
                     fetch_artwork(remote, store, title_ids)
@@ -97,7 +100,7 @@ def backup(
                     log.warning("couldn't fetch the pictures: %s", exc)
             pruned = prune(store, cfg, now_utc())
             if cfg.unss_enabled:
-                for warning in bridge.after_backup(store, cfg, report):
+                for warning in bridge.after_backup(store, cfg, report, foreground_ftp=foreground and report.protocol == "ftp"):
                     notifier.send("warnings", "Savekeeper · console sync", warning)
             _export(cfg, store, notifier)
         except RemoteError as exc:

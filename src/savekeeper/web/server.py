@@ -573,6 +573,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path.startswith(("/users/", "/api/console-sync")):
                 unss_api.handle(self, urllib.parse.urlparse(self.path))
+            elif path == "/api/sync-closed" and cfg.unss_enabled:
+                body = self._json_body()
+                if self.headers.get("X-Savekeeper") != "sync" or not isinstance(body, dict) or body.get("closed") is not True:
+                    raise ValueError("Confirm that all games are closed")
+                self._json(self.server.jobs.start("backup", lambda: self._run_backup(True), title="Console sync"), 202)
             elif path == "/api/backup":
                 job = self.server.jobs.start("backup", lambda: self._run_backup(), title="Back up now")
                 self._json(job, 202)
@@ -649,10 +654,10 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ actions
 
-    def _run_backup(self) -> dict:
+    def _run_backup(self, foreground=False) -> dict:
         cfg = self.server.cfg
         with Store(cfg.data_dir) as store:
-            outcome = backup(cfg, store, trigger="web", lock_wait=120)
+            outcome = backup(cfg, store, trigger="web", lock_wait=0 if foreground else 120, foreground=foreground)
         return {
             "summary": outcome.summary(),
             "new_versions": [{"title": r.title, "kind": r.kind, "label": r.label} for r in outcome.report.new_versions],
