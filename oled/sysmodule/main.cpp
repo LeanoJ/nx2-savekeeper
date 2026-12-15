@@ -31,7 +31,7 @@
 
 using namespace std;
 
-#define VERSION "0.1.1"
+#define VERSION "0.1.3"
 #define OWN_ID "4200534156454B50"
 #define HOME "sdmc:/switch/Savekeeper/"
 #define FOLDER HOME "sysmodule/"
@@ -590,7 +590,8 @@ static Reply request(const Config& c, const char* method, const string& path, FI
     string head = string(method) + " " + c.base + path + " HTTP/1.1\r\nHost: " + c.host +
                   (c.port == 80 ? "" : ":" + to_string(c.port)) +
                   "\r\nUser-Agent: savekeeper-sysmodule/" VERSION
-                  "\r\nX-Savekeeper: keeper-v1\r\nX-Savekeeper-Mode: upload-only\r\nConnection: close\r\n";
+                  "\r\nX-Savekeeper: keeper-v1\r\nX-Savekeeper-Mode: upload-only"
+                  "\r\nX-Savekeeper-Features: first-copy\r\nConnection: close\r\n";
     if (!c.password.empty()) head += "Authorization: Basic " + base64("oled:" + c.password) + "\r\n";
     if (body) head += "Content-Type: application/octet-stream\r\nContent-Length: " + to_string(size) + "\r\n";
     head += "\r\n";
@@ -990,7 +991,9 @@ static Step syncTitle(Round& r, const Profile& p, AccountUid uid, const string& 
         note(r.notes, key, who + "unbekannte Antwort - naechster Durchlauf");
         return Step::Stop;
     }
-    if (answer == "EQUAL" || answer == "STORED") {
+    // Diese Antworten bestaetigen, dass der Server genau diesen Stand von der OLED kennt. Erst mit der Pruefdatei
+    // uebernimmt die App einen neueren Switch-2-Stand. Ein Paket eines alten Servers zaehlt nicht.
+    if (answer == "EQUAL" || answer == "STORED" || reply.body == "BEHIND") {
         FILE* file = fopen(marker.c_str(), "wb");
         bool ok = file && fwrite(first.digest, 1, 32, file) == 32;
         if (file) ok = fclose(file) == 0 && ok;
@@ -1033,7 +1036,10 @@ static Outcome runRound(const Config& config, Notes& notes, const char* why) {
         for (size_t start = 0; start < list.body.size();) {
             size_t end = list.body.find('\n', start);
             if (end == string::npos) end = list.body.size();
-            const string title = list.body.substr(start, end - start);
+            // "<Spiel> first": auf der Switch 2 hat dieses Profil das Spiel noch nicht. Ein OLED-Stand geht
+            // trotzdem hoch, der Server legt daraus den Switch-2-Ordner an.
+            string title = list.body.substr(start, end - start);
+            if (title.ends_with(" first")) title.resize(title.size() - 6);
             start = end + 1;
             if (!validHex(title, 16)) {
                 logLine(p.name + ": ungueltige Spieleliste vom Server");

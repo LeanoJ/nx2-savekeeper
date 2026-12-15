@@ -133,6 +133,8 @@ static string request(const string& url, const string& data="") {
     require(bool(curl),"HTTP-Start fehlgeschlagen");
     auto h=curl.get();
     auto list=curl_slist_append(nullptr,"X-Savekeeper: keeper-v1");
+    // Also list games this person has not played on the Switch 2 yet (older servers ignore this).
+    list=curl_slist_append(list,"X-Savekeeper-Features: first-copy");
     list=curl_slist_append(list,"Content-Type: application/octet-stream");
     list=curl_slist_append(list,"Expect:");
     unique_ptr<curl_slist,decltype(&curl_slist_free_all)> headers(list,curl_slist_free_all);
@@ -333,29 +335,66 @@ static string syncTitle(AccountUid uid,const string& title,const string& endpoin
     remove(pending.c_str());
     return answer=="EQUAL" ? "Synchronisiert" : "Uebernommen und geprueft";
 }
-static void run() {
-    bool running=true;
-    require(R_SUCCEEDED(nsIsAnyApplicationRunning(&running)) && !running,"Alle Spiele schliessen und aus dem Album starten");
-    ifstream cfg(home+"config.txt");
-    require(bool(cfg),"config.txt fehlt in sdmc:/switch/Savekeeper/");
-    string url,player,uidHex;
-    // Editors on Windows like to add a BOM, CRLF or stray blanks: accept them instead of failing.
-    auto readLine=[&](string& s,bool needed){
-        if(!getline(cfg,s)) {require(!needed,"config.txt unvollstaendig (3 Zeilen noetig)"); s.clear(); return;}
-        if(s.starts_with("\xEF\xBB\xBF")) s.erase(0,3);
-        while(!s.empty() && (s.back()=='\r' || s.back()==' ' || s.back()=='\t')) s.pop_back();
-        while(!s.empty() && (s.front()==' ' || s.front()=='\t')) s.erase(0,1);
-    };
-    readLine(url,true); readLine(player,true); readLine(uidHex,true); readLine(password,false);
-    while(url.ends_with('/')) url.pop_back();
-    transform(uidHex.begin(),uidHex.end(),uidHex.begin(),[](unsigned char c){return char(tolower(c));});
-    require(url.starts_with("http://"),"config.txt Zeile 1: Adresse muss mit http:// beginnen");
-    require(!player.empty(),"config.txt Zeile 2: OLED-Profilname fehlt");
-    require(validHex(uidHex,32),"config.txt Zeile 3: Benutzer-ID braucht 32 Zeichen 0-9/a-f");
-    serverHost=url.substr(7,url.find_first_of(":/",7)-7);
-    printf("Server:  %s\nKonsole: %s\n\n",url.c_str(),
-        consoleIp.empty() ? "keine IP-Adresse - WLAN/Flugmodus pruefen" : consoleIp.c_str());
-    consoleUpdate(nullptr);
+struct Profile { string name, uid; };
+// Editors on Windows like to add a BOM, CRLF or stray blanks: accept them instead of failing.
+static string clean(string s) {
+    if(s.starts_with("\xEF\xBB\xBF")) s.erase(0,3);
+    while(!s.empty() && (s.back()=='\r' || s.back()==' ' || s.back()=='\t')) s.pop_back();
+    while(!s.empty() && (s.front()==' ' || s.front()=='\t')) s.erase(0,1);
+    return s;
+}
+static string lowered(string s) {
+    transform(s.begin(),s.end(),s.begin(),[](unsigned char c){return char(tolower(c));});
+    return s;
+}
+// Lines "profil=<Benutzer-ID> <Profilname>", as in the background service's config.ini.
+static bool isProfile(const string& line) {
+    size_t eq=line.find('=');
+    return eq!=string::npos && line[0]!='#' && line[0]!=';' && lowered(clean(line.substr(0,eq)))=="profil";
+}
+static void addProfile(vector<Profile>& list,const string& line,const string& where) {
+    string value=clean(line.substr(line.find('=')+1));
+    size_t gap=value.find_first_of(" \t");
+    Profile p{gap==string::npos ? "" : clean(value.substr(gap+1)),lowered(value.substr(0,gap))};
+    bool same=false,clash=false;
+    for(const auto& q:list) {
+        same=same || (q.uid==p.uid && q.name==p.name);
+        clash=clash || q.uid==p.uid || q.name==p.name;
+    }
+    if(!validHex(p.uid,32) || p.name.empty() || p.name.size()>32)
+        printf("%s: profil=<Benutzer-ID> <Profilname> erwartet - uebersprungen\n",where.c_str());
+    else if(clash && !same)
+        printf("%s: %s passt nicht zu einem anderen Profil - uebersprungen\n",where.c_str(),p.name.c_str());
+    else if(!same) list.push_back(p);
+}
+// Further persons: profil= lines in config.txt and in the background service's config.ini. The app syncs
+// them all in one run, so nobody has to edit config.txt to switch persons.
+static vector<Profile> profiles(const Profile& first,const vector<string>& extra) {
+    vector<Profile> list{first};
+    for(size_t i=0;i<extra.size();i++) addProfile(list,extra[i],"config.txt Zeile "+to_string(i+4));
+    ifstream ini(home+"sysmodule/config.ini");
+    string line;
+    for(int number=1;getline(ini,line);number++) {
+        line=clean(line);
+        if(isProfile(line)) addProfile(list,line,"sysmodule/config.ini Zeile "+to_string(number));
+    }
+    return list;
+}
+// A game this person has not played on the Switch 2 yet. Only an existing OLED save goes up; the server
+// keeps it until its profile sync has created the Switch 2 folder. Empty: nothing on the OLED either.
+static string firstCopy(AccountUid uid,const string& title,const string& endpoint,const string& marker) {
+    require(!ifstream(marker+".teil"),"Angefangene Uebernahme - uebersprungen");
+    Mounted save;
+    Files local;
+    if(save.open(uid,stoull(title,nullptr,16))) local=snapshot();
+    if(local.empty()) return "";
+    string body=encode(local);
+    require(request(endpoint,body)=="STORED","Unerwartete Antwort");
+    writeSd(marker,hashOf(body));
+    return "OLED gesichert, Switch 2 ausstehend";
+}
+// False once the user closes the app.
+static bool syncProfile(const string& url,const Profile& p,const map<string,bool>& installed) {
     AccountUid users[ACC_USER_LIST_SIZE]{},uid{};
     s32 count=0;
     require(R_SUCCEEDED(accountListAllUsers(users,ACC_USER_LIST_SIZE,&count)),"Konten nicht lesbar");
@@ -367,16 +406,78 @@ static void run() {
         Result rc=accountProfileGet(&profile,nullptr,&base);
         accountProfileClose(&profile);
         require(R_SUCCEEDED(rc),"Profil nicht lesbar");
-        if(string(base.nickname,find(begin(base.nickname),end(base.nickname),'\0'))==player) {
+        if(string(base.nickname,find(begin(base.nickname),end(base.nickname),'\0'))==p.name) {
             uid=users[i]; found++;
         }
     }
     require(found==1,"OLED-Profil fehlt oder ist nicht eindeutig");
-    char* escaped=curl_easy_escape(nullptr,player.c_str(),int(player.size()));
+    char* escaped=curl_easy_escape(nullptr,p.name.c_str(),int(p.name.size()));
     require(escaped,"Profilname ungueltig");
-    string route=url+"/users/"+escaped+"/keeper/"+uidHex;
+    string route=url+"/users/"+escaped+"/keeper/"+p.uid;
     curl_free(escaped);
-    printf("Profil %s - suche installierte Spiele ...\n",player.c_str());
+    char id[40];
+    snprintf(id,sizeof(id),"%016llx%016llx",(unsigned long long)uid.uid[0],(unsigned long long)uid.uid[1]);
+    istringstream list(request(route));
+    string line;
+    int total=0,offered=0;
+    while(getline(list,line)) {
+        bool first=line.ends_with(" first");
+        string title=line.substr(0,first ? line.size()-6 : line.size());
+        require(validHex(title,16),"Serverantwort ungueltig");
+        offered+=!first;
+        if(!installed.count(title)) continue;
+        if(!appletMainLoop()) return false;
+        const string marker=home+id+"-"+p.uid+"-"+title+".sha";
+        if(first) {
+            string result;
+            try { result=firstCopy(uid,title,route+"/"+title,marker); } catch(const exception& e) {result=e.what();}
+            if(!result.empty()) printf("%s ... %s\n",title.c_str(),result.c_str());
+            consoleUpdate(nullptr);
+            continue;
+        }
+        total++;
+        printf("%s ... ",title.c_str());
+        consoleUpdate(nullptr);
+        try {
+            auto result=syncTitle(uid,title,route+"/"+title,marker);
+            printf("%s\n",result.c_str());
+        } catch(const exception& e) {printf("%s\n",e.what());}
+        consoleUpdate(nullptr);
+    }
+    printf("Verbindung ok. Server bietet %d Spiele fuer diese Benutzer-ID an, %d davon auf der OLED installiert.\n",
+        offered,total);
+    if(!offered)
+        printf("  -> Benutzer-ID und letzte NX2-Flow-Sicherung pruefen.\n");
+    return true;
+}
+static void run() {
+    bool running=true;
+    require(R_SUCCEEDED(nsIsAnyApplicationRunning(&running)) && !running,"Alle Spiele schliessen und aus dem Album starten");
+    ifstream cfg(home+"config.txt");
+    require(bool(cfg),"config.txt fehlt in sdmc:/switch/Savekeeper/");
+    string url,player,uidHex;
+    auto readLine=[&](string& s,bool needed){
+        if(!getline(cfg,s)) {require(!needed,"config.txt unvollstaendig (3 Zeilen noetig)"); s.clear(); return;}
+        s=clean(s);
+    };
+    readLine(url,true); readLine(player,true); readLine(uidHex,true);
+    // Line 4 is the optional password. profil= lines from there on add persons, anything else is ignored.
+    vector<string> extra;
+    string line;
+    for(int number=4; getline(cfg,line); number++) {
+        line=clean(line);
+        if(isProfile(line)) extra.push_back(line);
+        else if(number==4) password=line;
+    }
+    while(url.ends_with('/')) url.pop_back();
+    uidHex=lowered(uidHex);
+    require(url.starts_with("http://"),"config.txt Zeile 1: Adresse muss mit http:// beginnen");
+    require(!player.empty(),"config.txt Zeile 2: OLED-Profilname fehlt");
+    require(validHex(uidHex,32),"config.txt Zeile 3: Benutzer-ID braucht 32 Zeichen 0-9/a-f");
+    serverHost=url.substr(7,url.find_first_of(":/",7)-7);
+    printf("Server:  %s\nKonsole: %s\n\n",url.c_str(),
+        consoleIp.empty() ? "keine IP-Adresse - WLAN/Flugmodus pruefen" : consoleIp.c_str());
+    printf("Suche installierte Spiele ...\n");
     consoleUpdate(nullptr);
     map<string,bool> installed;
     s32 offset=0;
@@ -392,29 +493,15 @@ static void run() {
             installed[hex]=true;
         }
     }
-    istringstream list(request(route));
-    string title;
-    int total=0,offered=0;
-    while(getline(list,title)) {
-        require(validHex(title,16),"Serverantwort ungueltig");
-        offered++;
-        if(!installed.count(title)) continue;
-        if(!appletMainLoop()) return;
-        total++;
-        printf("%s ... ",title.c_str());
+    // Every person for himself: a missing profile does not stop the others.
+    for(const auto& p:profiles({player,uidHex},extra)) {
+        printf("\n--- %s ---\n",p.name.c_str());
         consoleUpdate(nullptr);
-        char id[40];
-        snprintf(id,sizeof(id),"%016llx%016llx",(unsigned long long)uid.uid[0],(unsigned long long)uid.uid[1]);
         try {
-            auto result=syncTitle(uid,title,route+"/"+title,home+id+"-"+uidHex+"-"+title+".sha");
-            printf("%s\n",result.c_str());
-        } catch(const exception& e) {printf("%s\n",e.what());}
+            if(!syncProfile(url,p,installed)) return;
+        } catch(const exception& e) {printf("%s: %s\n",p.name.c_str(),e.what());}
         consoleUpdate(nullptr);
     }
-    printf("\nVerbindung ok. Server bietet %d Spiele fuer diese Benutzer-ID an.\n",offered);
-    if(!offered)
-        printf("  -> Benutzer-ID (Zeile 3) und letzte NX2-Flow-Sicherung pruefen.\n");
-    printf("%d davon sind auf der OLED installiert.\n",total);
 }
 static string currentIp() {
     // Same source as gethostid(): the address in network byte order, 0 without a connection.
@@ -429,7 +516,7 @@ int main() {
     padConfigureInput(1,HidNpadStyleSet_NpadStandard);
     PadState pad;
     padInitializeDefault(&pad);
-    printf("Savekeeper OLED 0.3.3\n\n");
+    printf("Savekeeper OLED 0.3.4\n\n");
     if(R_SUCCEEDED(nifmInitialize(NifmServiceType_User))) {
         consoleIp=currentIp();
         nifmExit();

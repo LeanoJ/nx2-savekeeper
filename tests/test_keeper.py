@@ -311,3 +311,50 @@ def test_oled_progress_after_a_unss_copy_is_stored(client, console):
 def test_bad_frames(data):
     with pytest.raises(ValueError):
         keeper.unpack(data)
+
+
+def test_a_first_oled_copy_seeds_the_switch_2(client, console):
+    """Ben plays a game on the OLED that only Anna has on the Switch 2. No uNSS needed."""
+    cfg, http = client
+    ben = "fedcba9876543210fedcba9876543210"
+    root, url = "/users/Ben/keeper/" + ben, "/users/Ben/keeper/" + ben + "/" + TITLE
+    first = {**HEAD, "X-Savekeeper-Features": "first-copy"}
+    service = {**first, "X-Savekeeper-Mode": "upload-only"}
+    mine = {"slot.sav": b"ben" * 30}
+    (console / "nx2-flow" / "games" / f"Platformer [{LFS}][v0].nsp").write_bytes(b"package")
+    server = start_server("ttx", console)
+    try:
+        switch = make_config(server, cfg.data_dir)
+        switch.unss_enabled = True
+
+        def snapshot():
+            with Store(cfg.data_dir) as store:
+                backup(switch, store, force_fetch=True, foreground=True)
+
+        snapshot()
+        # Only for a person whose Switch 2 account is assigned in the profile sync.
+        assert http("GET", root, headers=first) == b""
+        with Store(cfg.data_dir) as store, store.db:
+            store.db.execute("INSERT INTO sync_profiles VALUES ('Ben',?)", (ben,))
+        assert http("GET", root, headers=first) == f"{TITLE} first\n".encode()
+        # Older clients see nothing new and cannot send it.
+        assert http("GET", root, headers=HEAD) == b""
+        http("POST", url, frame(mine), HEAD, 404)
+        # Nothing on the OLED either: nothing to hand out.
+        http("POST", url, b"EMPTY", first, 404)
+        assert http("POST", url, frame(mine), service) == b"STORED"
+        assert http("POST", url, frame(mine), first) == b"STORED"
+        with Store(cfg.data_dir) as store:
+            assert store.db.execute("SELECT COUNT(*) FROM oled_versions WHERE player='Ben'").fetchone()[0] == 1
+
+        # The next backup creates Ben's folder on the Switch 2 from that copy. From then on it is a normal game.
+        snapshot()
+        folder = console / "nx2-flow" / LFS / "lfs-save" / ben
+        assert (folder / "slot.sav").read_bytes() == mine["slot.sav"]
+        assert (console / "nx2-flow" / LFS / "lfs-save" / USER / "caption.sav").read_bytes() == b"caption"
+        with Store(cfg.data_dir) as store:
+            assert bridge.compare(store, ("Ben", TITLE)).state == "equal"
+        assert http("GET", root, headers=first) == f"{TITLE}\n".encode()
+        assert http("POST", url, frame(mine), service) == b"EQUAL"
+    finally:
+        server.stop()

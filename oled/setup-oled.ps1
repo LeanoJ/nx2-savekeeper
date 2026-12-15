@@ -205,10 +205,14 @@ try {
     }
     Ok "FTP auf ${Oled}:$FtpPort erreichbar"
     $old = @("", "", "", "")
+    # Further persons as profil= lines from line 4 on. They stay as they are.
+    $extra = @()
     $oldFile = Join-Path $Work "old-config.txt"
     if (Ftp-Get "/switch/Savekeeper/config.txt" $oldFile) {
         $lines = @((Read-Text $oldFile).TrimStart([char]0xFEFF) -split "`r?`n" | ForEach-Object { $_.Trim() })
         for ($i = 0; $i -lt [Math]::Min(4, $lines.Count); $i++) { $old[$i] = $lines[$i] }
+        $extra = @($lines | Select-Object -Skip 3 | Where-Object { $_ -match '^profil\s*=' })
+        if ($old[3] -match '^profil\s*=') { $old[3] = "" }
         Ok "Vorhandene config.txt gelesen: $($old[0]) / $($old[1]) / $($old[2])"
         if ($old[0] -and $old[0].TrimEnd("/") -ne $Server) { Warn "Dort stand bisher die Serveradresse $($old[0]) - wird ersetzt durch $Server" }
     } else {
@@ -300,7 +304,8 @@ try {
     $ProfileName = Ask "Profilname auf der OLED (genau wie im Benutzermenue)" $ProfileName
     if (-not $ProfileName) { Fail "Ohne Profilnamen findet die App kein Konto." }
     $config = @($Server, $ProfileName, $UserId)
-    if ($Password) { $config += $Password }
+    if ($Password -or $extra.Count) { $config += $Password }
+    $config += $extra
     $configFile = Join-Path $Work "config.txt"
     [IO.File]::WriteAllText($configFile, (($config -join "`n") + "`n"), $Utf8)
     if (-not $Nro) {
@@ -319,7 +324,7 @@ try {
         Warn "Savekeeper.nro nicht gefunden - neben das Skript legen oder -Nro angeben. Die vorhandene App bleibt."
     }
     Ftp-Put $configFile "/switch/Savekeeper/config.txt"
-    Ok "config.txt hochgeladen: $Server / $ProfileName / $UserId$(if ($Password) { ' / (Passwort)' })"
+    Ok "config.txt hochgeladen: $Server / $ProfileName / $UserId$(if ($Password) { ' / (Passwort)' })$(if ($extra.Count) { " / $($extra.Count) weitere Profile" })"
 
     # ------------------------------------------------------------ 5. what the app will get
     Step "5/6 Was der Server der OLED-App anbietet"
