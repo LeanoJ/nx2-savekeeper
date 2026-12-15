@@ -286,6 +286,23 @@ def test_a_game_new_to_the_switch_2_goes_up(setup):
     assert said(log, "Cleo", STORED) == 1 and s.versions("Cleo") == 1
 
 
+def test_a_game_only_on_the_oled_is_backed_up(setup):
+    """The Switch 2 doesn't have this game at all. Its OLED save still goes to the server, nothing comes back."""
+    s, oled = setup, setup.oled
+    other, mine = "0100aaaa0000c000", {"slot.dat": b"only here" * 10}
+    write(oled.saves / ANNA / other / "slot.dat", mine["slot.dat"])
+    write(oled.saves / ANNA / "0100aaaa0000d000.device", b"")  # not an account save
+    log = oled.run(100)
+    assert log.count(f"Anna {other}: nur auf der OLED - gesichert") == 1
+    assert "0100aaaa0000d000" not in log
+    with Store(s.data) as store:
+        assert store.db.execute("SELECT COUNT(*) FROM oled_versions WHERE player='Anna' AND title=?", (other,)).fetchone()[0] == 1
+    assert (oled.saves / ANNA / other / "slot.dat").read_bytes() == mine["slot.dat"]
+    # Unchanged: only its checksum is read again.
+    log = oled.run(100)
+    assert log.count(f"Anna {other}") == 1
+
+
 def test_an_old_server_cannot_hand_over_a_save(service, old_server, tmp_path):
     oled = Console(service, tmp_path / "oled", old_server.url + "/savekeeper/")
     oled.configure(profiles=PROFILES[:1], password="geheim")

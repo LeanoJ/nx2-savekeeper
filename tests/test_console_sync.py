@@ -107,6 +107,56 @@ def test_oled_only_name_before_first_switch_backup(client, tmp_path, monkeypatch
     http("POST", "/api/titles/0100000000000000", b'{"name":"unknown"}', status=404)
 
 
+def test_a_game_only_on_the_oled_stands_on_the_shelf(client, tmp_path, monkeypatch):
+    """No Switch 2 backup at all: the game is listed with its OLED copy, a picture and no warning."""
+    from savekeeper import titledb
+
+    cfg, http = client
+    db = tmp_path / "source.json"
+    db.write_text(json.dumps({"1": {"id": LFS, "name": "Example Platformer", "iconUrl": "https://img.example/p.png"}}))
+    cfg.title_db_url = db.as_uri()
+    with Store(cfg.data_dir) as store:
+        push(store, {"file": b"data"})
+        push(store, {"file": b"more data"})
+        push(store, {"slot": b"ben"}, who=("Ben", TITLE))
+    monkeypatch.setattr(titledb, "_icon", lambda url, timeout: (b"\x89PNG icon", ".png"))
+    with Store(cfg.data_dir) as store:
+        store.set_prefs({"title_lookup": True})
+        titledb.lookup_after_backup(cfg, store)
+        assert store.artwork(TITLE) is not None
+
+    games = json.loads(http("GET", "/api/games"))["games"]
+    game = next(g for g in games if g["title_id"] == TITLE)
+    assert game["sets"] == [] and not game["empty"] and not game["host_only"]
+    assert game["name"] == "Example Platformer" and game["art"].get("icon")
+    assert [(c["player"], c["versions"], c["source"], c["state"]) for c in game["oled"]] == [
+        ("Anna", 2, "uNSS", "only"), ("Ben", 1, "uNSS", "only")]
+    assert game["switch_at"] is None and game["last_change"] == max(c["at"] for c in game["oled"])
+    assert game["versions"] == 3 and game["bytes"] == len(b"more data")
+    items = json.loads(http("GET", ROOT))["items"]
+    assert all(i["on_switch"] is False for i in items)
+
+
+def test_both_consoles_of_a_linked_game(client, console):
+    """A game on both consoles: the Switch 2 backup and the OLED copy, with how they stand."""
+    from conftest import make_config, start_server
+
+    cfg, http = client
+    server = start_server("ttx", console)
+    try:
+        with Store(cfg.data_dir) as store:
+            backup(make_config(server, cfg.data_dir), store, force_fetch=True)
+            push(store, {"0/progress.sav": b"progress-1" * 50, "caption.sav": b"caption"})
+            bridge.pair(store, WHO, KEY, USER + "/")
+    finally:
+        server.stop()
+    game = next(g for g in json.loads(http("GET", "/api/games"))["games"] if g["title_id"] == TITLE)
+    assert game["sets"] and game["switch_at"]
+    assert [(c["player"], c["state"]) for c in game["oled"]] == [("Anna", "equal")]
+    items = json.loads(http("GET", ROOT))["items"]
+    assert items[0]["on_switch"] is True
+
+
 def test_failed_unss_upload_reports_profile_and_preserves_backup(client):
     cfg, http = client
     with Store(cfg.data_dir) as store:

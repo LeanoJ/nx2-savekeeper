@@ -61,6 +61,12 @@ Die folgenden Schritte verwenden die deutschen Bezeichnungen. Unter **Settings �
 4. Fortschritt im Spiel kontrollieren, eine kleine sichtbare Änderung speichern, schließen und erneut sichern. Auf der OLED vor dem Rückweg einen frischen Push ausführen. Dann **Zur OLED → Einmaligen Abruf erlauben** wählen. Innerhalb von zehn Minuten auf der OLED **Pull from Server** ausführen. Das lädt **alle freigegebenen Spiele dieses Profils**. Bei nicht freigegebenen Spielen kann uNSS „Failed to pull from server“ melden. Die Ablehnung schützt die übrigen Spielstände.
 5. Ohne weiteren Spielfortschritt mit **Push to Server** zurückmelden. Erst gleiche Dateiinhalte ergeben **Synchronisiert**. Den Spielstand auf der OLED im Spiel kontrollieren. Solange etwas unklar ist, die Originalkopien behalten und die Automatik ausgeschaltet lassen.
 
+## Beide Konsolen im Regal
+
+Jede Karte im Regal zeigt mit **Switch 2** und **OLED**, von welcher Konsole es Sicherungen gibt. Ein Klick auf das Spiel öffnet oben den Block mit den Konsolen: für die Switch 2 die letzte Sicherung, für jedes OLED-Profil den letzten Stand mit Uhrzeit, Herkunft (Savekeeper OLED, uNSS, JKSV-Import) und wie er zur Switch 2 steht. Die Reiter **OLED · Name** listen die OLED-Stände zum Herunterladen.
+
+Spiele, die nur auf der OLED installiert sind, sichert der [Savekeeper-Dienst](../oled/README.md#hintergrunddienst) ab 0.1.4. Sie stehen mit Bild im Regal. Im **Konsolenabgleich** heißen sie **Nur auf der OLED · gesichert** und brauchen keinen Switch-2-Speicherplatz. Der Hinweis auf einen fehlenden Speicherplatz bleibt Spielen vorbehalten, die die Switch 2 hat, aber noch nicht für dieses Profil.
+
 ## Automatik im Alltag
 
 **Automatik aktivieren** pro getestetem Slot bei übereinstimmenden Kopien aktivieren. Abweichende Erststände und Konflikte bleiben manuell. Ein automatischer Transfer setzt dieselbe Dateiliste voraus und pausiert bei Dateien, die auf weniger als die Hälfte geschrumpft sind. Zeitstempel entscheiden nicht über die Richtung.

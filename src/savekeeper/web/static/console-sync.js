@@ -149,7 +149,8 @@
       actions.push(button(label, () => modal(label, [h("p", {}, nameOf(item))], label,
         () => act(item, "exclude", {exclude: !item.excluded, confirm: true}))));
     }
-    let status = t("syncWaiting");
+    // A game the Switch 2 doesn't have at all is only backed up. That is no fault.
+    let status = t(item.on_switch === false ? "syncOnlyOled" : "syncWaiting");
     if (!l && item.targets.length) {
       status = t("syncUnlinked");
       actions.push(button(t("syncLinkSlot"), () => pair(item), "primary"));
@@ -184,7 +185,7 @@
         h("small", {}, "OLED · " + when(v.at) + " · " + v.source + (item.switch_at ? "   /   Switch 2 · " + when(item.switch_at) : "")),
         h("small", {}, l ? l.key + "/" + l.prefix : item.title),
         item.excluded ? h("small", {}, t("profilePaused")) :
-          !l && !item.targets.length ? h("small", {}, t(item.uid ? "profileWait" : "syncSlotHint")) : null),
+          !l && !item.targets.length && item.on_switch !== false ? h("small", {}, t(item.uid ? "profileWait" : "syncSlotHint")) : null),
       h("span", {class: "sync-state" + (["initial", "conflict", "missing"].includes(l?.state) ? " warn" : "")}, status),
       h("div", {class: "sync-actions"}, actions));
   }

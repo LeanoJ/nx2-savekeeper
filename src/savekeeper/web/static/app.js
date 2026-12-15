@@ -232,16 +232,26 @@ function days(activity) {
   return strip;
 }
 
+// The consoles that have a backup of this game, as short labels.
+function consoles(game) {
+  const where = [];
+  if (game.sets.some((s) => s.latest)) where.push("Switch 2");
+  if ((game.oled || []).length) where.push("OLED");
+  return where;
+}
+
 function card(game, small) {
   const art = cover(game);
   if (game.warnings) art.append(h("span", { class: "badge", title: t("warnings", game.warnings) }, game.warnings));
   if (game.pinned) art.append(h("span", { class: "pin-mark", title: t("pinned"), icon: "pin" }));
+  const where = consoles(game);
   return h(
     "a",
     { class: "game", href: `#/${game.title_id}`, "data-tid": game.title_id },
     art,
     h("h3", {}, displayName(game)),
     game.last_change && h("p", { class: "when" }, t("changedAgo", ago(game.last_change))),
+    where.length ? h("p", { class: "where" }, ...where.map((w) => h("span", { class: "console-tag" }, w))) : null,
     !small && days(game.activity),
   );
 }
@@ -443,13 +453,20 @@ function route() {
   openDrawer(subject, match[3] ? decodeURIComponent(match[3]) : null);
 }
 
+const oledKey = (copy) => "oled:" + copy.player;
+const isOled = (key) => typeof key === "string" && key.startsWith("oled:");
+
 function openDrawer(game, setKey) {
   const first = !drawer.classList.contains("open");
   S.drawer = game;
-  const set = game.sets.find((s) => s.key === setKey) || game.sets.find((s) => s.latest) || game.sets[0];
-  S.tab = set.key;
+  const copies = game.oled || [];
+  // The tab asked for, else the newest Switch 2 backup, else the OLED's copies, else the empty folder.
+  const keys = [...game.sets.map((s) => s.key), ...copies.map(oledKey)];
+  const key = keys.includes(setKey) ? setKey
+    : game.sets.find((s) => s.latest)?.key ?? (copies.length ? oledKey(copies[0]) : game.sets[0].key);
+  S.tab = key;
   renderDrawerHead(game);
-  selectTab(set.key, false);
+  selectTab(key, false);
   if (first) {
     S.returnFocus = document.activeElement;
     drawer.classList.add("open");
@@ -479,7 +496,7 @@ function renderDrawerHead(game) {
   const art = chosenArt(game);
   backdrop.style.background = art ? `center / cover url("${art.url}")` : tint(game.title_id || game.name);
   $("#d-title").textContent = displayName(game);
-  const kept = game.sets.reduce((n, s) => n + s.versions, 0);
+  const kept = game.sets.reduce((n, s) => n + s.versions, 0) + (game.oled || []).reduce((n, c) => n + c.versions, 0);
   const facts = [game.title_id ? t("titleIdKept", game.title_id, kept) : t("versionsKept", kept)];
   if (game.custom_name && game.found_name && game.found_name !== game.name) facts.push(t("foundName", game.found_name));
   $("#d-id").textContent = facts.join(" · ");
@@ -490,20 +507,56 @@ function renderDrawerHead(game) {
   $("#d-cover-change").hidden = !isGame;
   $("#d-cover-reset").hidden = game.artwork_kind !== "custom";
 
+  renderConsoles(game);
+  const copies = game.oled || [];
+  const tab = (key, label, count) =>
+    h(
+      "button",
+      {
+        class: "tab", type: "button", role: "tab", "data-key": key, "aria-selected": String(key === S.tab),
+        onclick: () => selectTab(key, true),
+      },
+      label,
+      h("small", {}, count),
+    );
   const tabs = $("#d-tabs");
-  tabs.hidden = game.sets.length < 2;
+  tabs.hidden = game.sets.length + copies.length < 2;
   tabs.replaceChildren(
-    ...game.sets.map((s) =>
-      h(
-        "button",
-        {
-          class: "tab", type: "button", role: "tab", "data-key": s.key, "aria-selected": String(s.key === S.tab),
-          onclick: () => selectTab(s.key, true),
-        },
-        kindLabel(s.kind),
-        h("small", {}, s.versions),
-      ),
-    ),
+    ...game.sets.map((s) => tab(s.key, kindLabel(s.kind), s.versions)),
+    ...copies.map((c) => tab(oledKey(c), "OLED · " + c.player, c.versions)),
+  );
+}
+
+const SOURCES = { Keeper: "sourceKeeper", uNSS: "sourceUnss", JKSV: "sourceJksv" };
+const sourceLabel = (source) => (SOURCES[source] ? t(SOURCES[source]) : source);
+const OLED_STATES = ["equal", "oled", "switch", "conflict", "initial", "missing", "waiting", "only"];
+
+// Where this game is backed up: the Switch 2, and each OLED profile with its last copy.
+function renderConsoles(game) {
+  const box = $("#d-consoles");
+  box.hidden = !game.title_id;
+  if (box.hidden) return box.replaceChildren();
+  const row = (name, text, state) =>
+    h("div", { class: "c-row" }, h("strong", {}, name), h("span", {}, text), state || null);
+  const copies = game.oled || [];
+  const onSwitch = game.sets.length
+    ? game.switch_at ? t("consoleSaved", when(game.switch_at), ago(game.switch_at)) : t("consoleEmpty")
+    : t("consoleAbsent");
+  box.replaceChildren(
+    row("Switch 2", onSwitch),
+    ...(copies.length
+      ? copies.map((c) =>
+          row(
+            "OLED · " + c.player,
+            t("consoleSaved", when(c.at), ago(c.at)) + " · " + sourceLabel(c.source),
+            h(
+              "span",
+              { class: "c-state" + (["conflict", "initial", "missing"].includes(c.state) ? " warn" : "") },
+              t(OLED_STATES.includes(c.state) ? "oledState_" + c.state : "oledState_only"),
+            ),
+          ),
+        )
+      : [row("OLED", t("consoleNoOled"))]),
   );
 }
 
@@ -512,7 +565,8 @@ function selectTab(key, updateUrl) {
   const set = game.sets.find((s) => s.key === key);
   S.tab = key;
   for (const tab of $("#d-tabs").children) tab.setAttribute("aria-selected", String(tab.dataset.key === key));
-  $("#d-path").textContent = game.sets.length < 2 ? `${kindLabel(set.kind)}: ${set.remote_path}` : set.remote_path;
+  if (isOled(key)) $("#d-path").textContent = t("oledPath", key.slice(5));
+  else $("#d-path").textContent = game.sets.length < 2 ? `${kindLabel(set.kind)}: ${set.remote_path}` : set.remote_path;
   if (updateUrl && game.title_id) history.replaceState(null, "", `#/${game.title_id}/${encodeURIComponent(key)}`);
   loadVersions(key);
 }
@@ -520,11 +574,50 @@ function selectTab(key, updateUrl) {
 async function loadVersions(key, quiet = false) {
   const list = $("#d-versions");
   if (!quiet) list.replaceChildren(h("li", { class: "empty-note" }, h("span", { class: "spinner" }), t("loadingVersions")));
+  if (isOled(key)) return loadOled(key);
   try {
     const data = await api(`/api/versions?set=${encodeURIComponent(key)}`);
     if (S.tab !== key) return;
     S.versions = data;
     renderVersions();
+  } catch (e) {
+    list.replaceChildren(h("li", { class: "empty-note" }, e.message));
+  }
+}
+
+// The copies one OLED profile sent, newest first. They can be downloaded; restoring them is the OLED app's job.
+async function loadOled(key) {
+  const list = $("#d-versions");
+  const game = S.drawer;
+  try {
+    const { items } = await api("/api/console-sync");
+    if (S.tab !== key || S.drawer !== game) return;
+    const item = items.find((i) => i.title === game.title_id && i.player === key.slice(5));
+    const history = item ? item.history : [];
+    if (!history.length) return list.replaceChildren(h("li", { class: "empty-note" }, t("emptyFolder")));
+    list.replaceChildren(
+      ...history.map((v) =>
+        h(
+          "li",
+          { class: "v" },
+          h(
+            "div",
+            { class: "v-row" },
+            h(
+              "div",
+              { class: "v-main" },
+              h("div", { class: "v-time" }, when(v.at), h("small", {}, ago(v.at))),
+              h("div", { class: "v-facts" }, h("span", { class: "tag" }, sourceLabel(v.source))),
+            ),
+            h(
+              "div",
+              { class: "v-actions" },
+              h("a", { class: "icon-btn", href: `/api/console-sync/${v.id}.zip`, title: t("downloadZip"), "aria-label": t("downloadZip"), icon: "download" }),
+            ),
+          ),
+        ),
+      ),
+    );
   } catch (e) {
     list.replaceChildren(h("li", { class: "empty-note" }, e.message));
   }
@@ -842,8 +935,10 @@ function showPlan({ action, title, plan, body }) {
 // games, host games and other folders are offered below them.
 function openDownload() {
   const keysOf = (sets) => sets.filter((s) => s.latest).map((s) => s.key);
-  const main = S.games.filter((g) => !g.empty && onShelf(g)).sort(byName);
-  const more = S.games.filter((g) => !g.empty && !onShelf(g)).sort(byName);
+  // Only Switch 2 backups go into this zip. OLED copies are downloaded one by one from the game's page.
+  const saved = (g) => keysOf(g.sets).length > 0;
+  const main = S.games.filter((g) => saved(g) && onShelf(g)).sort(byName);
+  const more = S.games.filter((g) => saved(g) && !onShelf(g)).sort(byName);
   const extras = S.extras.filter((x) => x.latest);
   const boxes = [];
   const counter = h("span", { class: "hint" });
@@ -1065,6 +1160,7 @@ function applyPrefs() {
 
 // The folder line under the tabs, in the page's language.
 function selectTabLabel() {
+  if (S.drawer && isOled(S.tab)) $("#d-path").textContent = t("oledPath", S.tab.slice(5));
   const set = S.drawer && S.drawer.sets.find((s) => s.key === S.tab);
   if (set) $("#d-path").textContent = S.drawer.sets.length < 2 ? `${kindLabel(set.kind)}: ${set.remote_path}` : set.remote_path;
 }

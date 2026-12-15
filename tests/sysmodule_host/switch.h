@@ -185,6 +185,43 @@ inline Result fsdevMountSaveDataReadOnly(const char* name, u64 application, Acco
     std::ofstream("mounts.log", std::ios::app) << id << "\n";
     return 0;
 }
+// Every folder $SAVES/<account>/<title> is an account save. A file $SAVES/<account>/<title>.device stands for a
+// save of another kind, which the service must leave out.
+enum { FsSaveDataSpaceId_User = 1 };
+enum { FsSaveDataType_System = 0, FsSaveDataType_Account = 1, FsSaveDataType_Device = 3 };
+struct FsSaveDataInfo {
+    u64 save_data_id; u8 save_data_space_id, save_data_type, pad[6]; AccountUid uid; u64 system_save_data_id,
+    application_id, size;
+};
+struct FsSaveDataInfoReader { std::vector<FsSaveDataInfo> entries; size_t at = 0; };
+inline Result fsOpenSaveDataInfoReader(FsSaveDataInfoReader* out, int space) {
+    if (space != FsSaveDataSpaceId_User) return MAKERESULT(2, 1);
+    out->entries.clear();
+    out->at = 0;
+    const host::fs::path root = host::env("SAVES");
+    if (!host::fs::exists(root)) return 0;
+    for (const auto& account : host::fs::directory_iterator(root)) {
+        const std::string id = account.path().filename().string();
+        if (id.size() != 32) continue;
+        for (const auto& save : host::fs::directory_iterator(account.path())) {
+            std::string title = save.path().stem().string();
+            FsSaveDataInfo info{};
+            info.save_data_type = save.is_directory() ? FsSaveDataType_Account : FsSaveDataType_Device;
+            info.uid = {{std::stoull(id.substr(0, 16), nullptr, 16), std::stoull(id.substr(16), nullptr, 16)}};
+            info.application_id = std::stoull(title, nullptr, 16);
+            out->entries.push_back(info);
+        }
+    }
+    return 0;
+}
+inline Result fsSaveDataInfoReaderRead(FsSaveDataInfoReader* r, FsSaveDataInfo* buf, size_t max, s64* total) {
+    size_t n = std::min(max, r->entries.size() - r->at);
+    std::copy_n(r->entries.begin() + long(r->at), n, buf);
+    r->at += n;
+    *total = s64(n);
+    return 0;
+}
+inline void fsSaveDataInfoReaderClose(FsSaveDataInfoReader*) {}
 inline int fsdevUnmountDevice(const char* name) {
     std::string device = std::string(name) + ":";
     if (host::tree(device) != host::tree(host::mountedFrom)) host::fail("a read-only save was changed", 14);

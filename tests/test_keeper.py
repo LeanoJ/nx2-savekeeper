@@ -358,3 +358,22 @@ def test_a_first_oled_copy_seeds_the_switch_2(client, console):
         assert http("POST", url, frame(mine), service) == b"EQUAL"
     finally:
         server.stop()
+
+
+def test_a_game_only_on_the_oled_is_kept(client, console):
+    """No Switch 2 slot and no first copy: with the backup feature the OLED save is still kept."""
+    cfg, http = client
+    url = ROOT + "/0100aaaa0000c000"
+    backup_head = {**HEAD, "X-Savekeeper-Features": "first-copy backup", "X-Savekeeper-Mode": "upload-only"}
+    mine = frame({"slot.dat": b"only here"})
+    http("POST", url, mine, HEAD, 404)
+    http("POST", url, b"EMPTY", backup_head, 404)
+    assert http("POST", url, mine, backup_head) == b"STORED"
+    assert http("POST", url, mine, backup_head) == b"STORED"
+    with Store(cfg.data_dir) as store:
+        assert store.db.execute("SELECT COUNT(*) FROM oled_versions WHERE title='0100aaaa0000c000'").fetchone()[0] == 1
+    assert http("POST", url, frame({"slot.dat": b"more"}), backup_head) == b"STORED"
+    with Store(cfg.data_dir) as store:
+        assert store.db.execute("SELECT COUNT(*) FROM oled_versions WHERE title='0100aaaa0000c000'").fetchone()[0] == 2
+    # The list stays as it was: the client knows its own games.
+    assert b"0100aaaa0000c000" not in http("GET", ROOT, headers=backup_head)

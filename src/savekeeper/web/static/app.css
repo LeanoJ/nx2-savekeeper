@@ -194,6 +194,8 @@ body.art-icons .case.blank span { font-size: 38px; }
 .pin-mark svg { width: 14px; height: 14px; }
 .game h3 { margin: 0; font: 600 14.5px/1.25 var(--font-round); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .game .when { margin: -4px 0 0; font-size: 12.5px; color: var(--ink-3); }
+.game .where { display: flex; gap: 4px; flex-wrap: wrap; margin: -2px 0 0; }
+.console-tag { padding: 0 7px; border-radius: 999px; background: var(--sunk); color: var(--ink-2); font-size: 11.5px; line-height: 18px; }
 
 /* the last 30 days: one tick per day, tall where something was saved */
 .days { display: grid; grid-template-columns: repeat(30, 1fr); gap: 2px; height: 12px; align-items: end; }
@@ -233,6 +235,15 @@ a.chip:hover { border-color: var(--ink-3); color: var(--ink); }
 .d-id { margin: 0 0 10px; color: var(--ink-3); font-size: 13px; }
 .d-cover-actions { display: flex; gap: 14px; flex-wrap: wrap; }
 .close { align-self: start; }
+
+/* where the game is backed up: the Switch 2 and each OLED profile */
+.d-consoles { display: grid; gap: 6px; margin: 0 22px 10px; padding: 10px 12px; background: var(--sunk); border-radius: var(--r-ui); }
+.c-row { display: grid; grid-template-columns: minmax(96px, auto) 1fr auto; gap: 10px; align-items: baseline; font-size: 13.5px; }
+.c-row strong { font-weight: 600; }
+.c-row span { color: var(--ink-2); }
+.c-state { color: var(--ink-3); font-size: 12.5px; white-space: nowrap; }
+.c-state.warn { color: var(--amber); }
+@media (max-width: 520px) { .c-row { grid-template-columns: 1fr; gap: 2px; } }
 
 .tabs { position: relative; display: flex; gap: 4px; margin: 4px 22px 0; padding: 4px; background: var(--sunk); border-radius: var(--r-ui); overflow-x: auto; }
 .tab { flex: 1; border: 0; background: transparent; padding: 8px 12px; border-radius: 9px; cursor: pointer; color: var(--ink-2); white-space: nowrap; font-size: 14px; }
