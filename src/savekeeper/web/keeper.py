@@ -1,4 +1,8 @@
-"""Account-scoped sync for the separate OLED app. Never write to the console from this endpoint."""
+"""Account-scoped sync for the separate OLED app. Never write to the console from this endpoint.
+
+With ``X-Savekeeper-Mode: upload-only`` (the OLED background service) the answer never carries
+save data: where the app would receive the Switch 2 copy, the service gets ``BEHIND`` instead.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +18,7 @@ from savekeeper.store import FileRef, Store
 
 LIMIT = 16 << 20
 ROUTE = re.compile(r"/users/([^/]+)/keeper/([0-9a-f]{32})(?:/([0-9a-f]{16}))?")
+MODES = {None: False, "upload-only": True}
 
 
 def unpack(body: bytes) -> dict[str, bytes]:
@@ -91,8 +96,10 @@ def slots(store: Store, player, uid):
         yield title, (key, prefix, bool(collisions))
 
 
-def exchange(store, who, slot, body):
+def exchange(store, who, slot, body, *, upload_only=False):
     key, prefix, linked = slot
+    if upload_only and body == b"EMPTY":
+        raise ValueError("Upload-only clients send a snapshot")
     version = store.latest_version(key)
     if not version:
         raise LookupError("No version")
@@ -121,18 +128,19 @@ def exchange(store, who, slot, body):
         not comparison or (files != previous and comparison.state != "equal")
     ):
         return b"REVIEW"
-    if files != remote and files == previous:
-        if comparison.state == "oled" and source == ("Keeper",):
+    # The OLED still holds the last copy the server has from it. Comparing the files proves that, whichever
+    # client sent the copy: uNSS, a JKSV import or Keeper. The app only replaces the account save, so the
+    # OLED's BCAT data stays where it is.
+    if files != remote and files == previous and source:
+        if comparison.state == "oled":
             return b"STORED"
         if (
             comparison.state == "switch"
-            and source == ("Keeper",)
             and files.keys() == remote.keys()
             and all(remote[p].size * 2 >= f.size for p, f in files.items())
         ):
-            return pack(store, remote)
-        return b"REVIEW"
-    if files != remote and source != ("Keeper",):
+            # The Switch 2 moved on and the OLED did not. Only the app may take the copy over.
+            return b"BEHIND" if upload_only else pack(store, remote)
         return b"REVIEW"
     if files != previous or source != ("Keeper",):
         # Keep BCAT separate. Never turn this snapshot into a legacy uNSS pull offer.
@@ -160,6 +168,9 @@ def handle(handler, match):
         or not int(uid, 16)
     ):
         raise ValueError("Invalid client")
+    mode = handler.headers.get("X-Savekeeper-Mode")
+    if mode not in MODES:
+        raise ValueError("Unknown keeper mode")
     if title is None and handler.command == "GET":
         with handler._store() as store:
             result = "".join(t + "\n" for t, _ in slots(store, who[0], uid)).encode()
@@ -169,7 +180,7 @@ def handle(handler, match):
             slot = dict(slots(store, who[0], uid)).get(title)
             if not slot:
                 raise LookupError("No matching account slot")
-            result = exchange(store, who, slot, body)
+            result = exchange(store, who, slot, body, upload_only=MODES[mode])
     else:
         raise LookupError("Invalid request")
     handler._send(

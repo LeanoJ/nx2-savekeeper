@@ -23,6 +23,19 @@ jobs:
           path: oled/out/Savekeeper.nro
           if-no-files-found: error
 
+  sysmodule:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd oled/sysmodule && bash build.sh
+      # Wie es auf die SD-Karte gehoert: atmosphere/contents/... und switch/Savekeeper/sysmodule/...
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Savekeeper-Dienst
+          path: oled/sysmodule/out/sd/
+          if-no-files-found: error
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -37,7 +50,7 @@ jobs:
       - run: pytest
 
   image:
-    needs: [test, oled]
+    needs: [test, oled, sysmodule]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
