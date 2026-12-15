@@ -128,19 +128,19 @@ def exchange(store, who, slot, body, *, upload_only=False):
         not comparison or (files != previous and comparison.state != "equal")
     ):
         return b"REVIEW"
-    if files != remote and files == previous:
-        if comparison.state == "oled" and source == ("Keeper",):
+    # The OLED still holds the last copy the server has from it. Comparing the files proves that, whichever
+    # client sent the copy: uNSS, a JKSV import or Keeper. The app only replaces the account save, so the
+    # OLED's BCAT data stays where it is.
+    if files != remote and files == previous and source:
+        if comparison.state == "oled":
             return b"STORED"
         if (
             comparison.state == "switch"
-            and source == ("Keeper",)
             and files.keys() == remote.keys()
             and all(remote[p].size * 2 >= f.size for p, f in files.items())
         ):
             # The Switch 2 moved on and the OLED did not. Only the app may take the copy over.
             return b"BEHIND" if upload_only else pack(store, remote)
-        return b"REVIEW"
-    if files != remote and source != ("Keeper",):
         return b"REVIEW"
     if files != previous or source != ("Keeper",):
         # Keep BCAT separate. Never turn this snapshot into a legacy uNSS pull offer.

@@ -1,10 +1,12 @@
 import hashlib
+import io
 import struct
+import zipfile
 
 import pytest
 from conftest import LFS, USER, make_config, start_server
 
-from savekeeper import bridge
+from savekeeper import bridge, unss
 from savekeeper.backup import backup
 from savekeeper.store import Store
 from savekeeper.web import keeper
@@ -200,6 +202,97 @@ def test_upload_only_feeds_the_ttx_automation(client, console):
             backup(cfg, store)
             assert bridge.compare(store, who).state == "equal"
             assert switch.read_bytes() == b"second from the service"
+    finally:
+        server.stop()
+
+
+def unss_push(store, who, files):
+    """A uNSS "Push to Server": the account save under saves/, the OLED's BCAT data beside it."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for name, data in files.items():
+            z.writestr("saves/" + name, data)
+        z.writestr("bcat/news", b"stays on the OLED")
+    out.seek(0)
+    unss.ingest(store, who, unss.issue(store, who), out)
+    bridge.refresh(store, who)
+
+
+def test_a_unss_copy_counts_as_the_known_oled_state(client, console):
+    """Stray on the real OLED: the last OLED copy came from uNSS, then only the Switch 2 was played.
+
+    The files prove that the OLED did not move on, so the app takes the Switch 2 copy over and the service
+    hears BEHIND. It does not matter which client sent the OLED copy.
+    """
+    cfg, http = client
+    server = start_server("ttx", console)
+    who = ("Anna", TITLE)
+    switch = console / "nx2-flow" / LFS / "lfs-save" / USER / "caption.sav"
+    try:
+
+        def snapshot():
+            with Store(cfg.data_dir) as store:
+                backup(make_config(server, cfg.data_dir), store, force_fetch=True)
+
+        def post(data, headers=HEAD):
+            return http("POST", URL, data, headers)
+
+        def state_and_source():
+            with Store(cfg.data_dir) as store:
+                last = unss.latest(store, who)
+                source = store.db.execute("SELECT source FROM oled_versions WHERE id=?", (last,)).fetchone()[0]
+                return bridge.compare(store, who).state, source
+
+        snapshot()
+        files = keeper.unpack(post(b"EMPTY"))
+        with Store(cfg.data_dir) as store:
+            unss_push(store, who, files)
+            bridge.pair(store, who, TITLE + "/lfs-save", USER + "/")
+        assert state_and_source() == ("equal", "uNSS")
+
+        switch.write_bytes(b"switch update")
+        snapshot()
+        assert state_and_source() == ("switch", "uNSS")
+        oled = frame(files)
+        # Both sides moved on: still a decision for the web interface.
+        assert post(frame({**files, "caption.sav": b"oled update"}), UPLOAD) == b"REVIEW"
+        assert post(oled, UPLOAD) == b"BEHIND"
+        updated = keeper.unpack(post(oled))
+        assert updated["caption.sav"] == b"switch update"
+        assert state_and_source() == ("switch", "uNSS")
+        # The app wrote the copy and reports back. From now on the server knows the OLED from Keeper.
+        assert post(frame(updated)) == b"EQUAL"
+        assert state_and_source() == ("equal", "Keeper")
+    finally:
+        server.stop()
+
+
+def test_oled_progress_after_a_unss_copy_is_stored(client, console):
+    """The other direction: only the OLED moved on since the uNSS copy, or uNSS already sent the new state."""
+    cfg, http = client
+    server = start_server("ttx", console)
+    who = ("Anna", TITLE)
+    try:
+        with Store(cfg.data_dir) as store:
+            backup(make_config(server, cfg.data_dir), store, force_fetch=True)
+        files = keeper.unpack(http("POST", URL, b"EMPTY", HEAD))
+        with Store(cfg.data_dir) as store:
+            unss_push(store, who, files)
+            bridge.pair(store, who, TITLE + "/lfs-save", USER + "/")
+
+        played = frame({**files, "caption.sav": b"played on the OLED"})
+        assert http("POST", URL, played, UPLOAD) == b"STORED"
+        with Store(cfg.data_dir) as store:
+            assert bridge.compare(store, who).state == "oled"
+            pushed = {**files, "caption.sav": b"pushed with uNSS"}
+            unss_push(store, who, pushed)
+            assert bridge.compare(store, who).state == "oled"
+        assert http("POST", URL, frame(pushed), UPLOAD) == b"STORED"
+        with Store(cfg.data_dir) as store:
+            assert bridge.compare(store, who).state == "oled"
+            assert (
+                console / "nx2-flow" / LFS / "lfs-save" / USER / "caption.sav"
+            ).read_bytes() == b"caption"
     finally:
         server.stop()
 
