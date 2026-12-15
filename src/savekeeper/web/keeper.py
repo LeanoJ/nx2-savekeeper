@@ -1,4 +1,8 @@
-"""Account-scoped sync for the separate OLED app. Never write to the console from this endpoint."""
+"""Account-scoped sync for the separate OLED app. Never write to the console from this endpoint.
+
+With ``X-Savekeeper-Mode: upload-only`` (the OLED background service) the answer never carries
+save data: where the app would receive the Switch 2 copy, the service gets ``BEHIND`` instead.
+"""
 
 from __future__ import annotations
 
@@ -14,6 +18,7 @@ from savekeeper.store import FileRef, Store
 
 LIMIT = 16 << 20
 ROUTE = re.compile(r"/users/([^/]+)/keeper/([0-9a-f]{32})(?:/([0-9a-f]{16}))?")
+MODES = {None: False, "upload-only": True}
 
 
 def unpack(body: bytes) -> dict[str, bytes]:
@@ -91,8 +96,10 @@ def slots(store: Store, player, uid):
         yield title, (key, prefix, bool(collisions))
 
 
-def exchange(store, who, slot, body):
+def exchange(store, who, slot, body, *, upload_only=False):
     key, prefix, linked = slot
+    if upload_only and body == b"EMPTY":
+        raise ValueError("Upload-only clients send a snapshot")
     version = store.latest_version(key)
     if not version:
         raise LookupError("No version")
@@ -130,7 +137,8 @@ def exchange(store, who, slot, body):
             and files.keys() == remote.keys()
             and all(remote[p].size * 2 >= f.size for p, f in files.items())
         ):
-            return pack(store, remote)
+            # The Switch 2 moved on and the OLED did not. Only the app may take the copy over.
+            return b"BEHIND" if upload_only else pack(store, remote)
         return b"REVIEW"
     if files != remote and source != ("Keeper",):
         return b"REVIEW"
@@ -160,6 +168,9 @@ def handle(handler, match):
         or not int(uid, 16)
     ):
         raise ValueError("Invalid client")
+    mode = handler.headers.get("X-Savekeeper-Mode")
+    if mode not in MODES:
+        raise ValueError("Unknown keeper mode")
     if title is None and handler.command == "GET":
         with handler._store() as store:
             result = "".join(t + "\n" for t, _ in slots(store, who[0], uid)).encode()
@@ -169,7 +180,7 @@ def handle(handler, match):
             slot = dict(slots(store, who[0], uid)).get(title)
             if not slot:
                 raise LookupError("No matching account slot")
-            result = exchange(store, who, slot, body)
+            result = exchange(store, who, slot, body, upload_only=MODES[mode])
     else:
         raise LookupError("Invalid request")
     handler._send(
