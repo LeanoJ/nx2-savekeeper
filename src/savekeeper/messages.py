@@ -10,6 +10,7 @@ LANGUAGES = ("en", "de")
 
 TEXT: dict[str, dict[str, str]] = {
     "en": {
+        "push_failed": "uNSS upload failed for {player} · {title} ({error}).",
         "new_folder": (
             "{title} now saves in {kind}, which it didn't use before. Earlier progress is in {from_kind} ({size}). "
             "If the game started from the beginning, copy {from_kind} into {kind}."
@@ -29,6 +30,7 @@ TEXT: dict[str, dict[str, str]] = {
         "test": "Test notification: notifications work.",
     },
     "de": {
+        "push_failed": "uNSS-Upload für {player} · {title} fehlgeschlagen ({error}).",
         "new_folder": (
             "{title} speichert jetzt in {kind}, das es vorher nicht genutzt hat. Der bisherige Fortschritt liegt in "
             "{from_kind} ({size}). Hat das Spiel von vorn angefangen, kopiere {from_kind} nach {kind}."

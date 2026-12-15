@@ -382,7 +382,10 @@ def title_changes(store: Store, title_id: str, body: Any) -> None:
     """A name of your own (empty: the found one again) and whether the game is hidden."""
     if not isinstance(body, dict):
         raise ValueError("send an object")
-    if not store.db.execute("SELECT 1 FROM save_sets WHERE title_id = ? LIMIT 1", (title_id,)).fetchone():
+    if not store.db.execute(
+        "SELECT 1 FROM save_sets WHERE title_id = ? UNION ALL SELECT 1 FROM oled_versions WHERE title = ? LIMIT 1",
+        (title_id, title_id),
+    ).fetchone():
         raise LookupError("no such game")
     if "name" in body:
         name = body["name"]

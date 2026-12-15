@@ -77,6 +77,51 @@ def test_api_is_opt_in_and_passwords_are_separate(client):
     http("GET", "/api/games", headers=hdr, status=401)
 
 
+def test_oled_only_name_before_first_switch_backup(client, tmp_path, monkeypatch):
+    from savekeeper import titledb
+
+    cfg, http = client
+    db = tmp_path / "source.json"
+    db.write_text(json.dumps({LFS: "Example Platformer"}))
+    cfg.title_db_url = db.as_uri()
+    with Store(cfg.data_dir) as store:
+        titledb.load_index(cfg, store)
+        push(store, {"file": b"data"})
+        assert not store.sets()
+
+    def item():
+        return json.loads(http("GET", ROOT))["items"][0]
+
+    assert item()["name"] is None
+    monkeypatch.setattr(titledb, "_open", lambda *a: pytest.fail("unexpected network lookup"))
+    http("POST", "/api/prefs", b'{"title_lookup":true}')
+    assert item()["name"] == "Example Platformer" and item()["targets"] == []
+    http("POST", "/api/titles/" + TITLE, b'{"name":"My title"}')
+    with Store(cfg.data_dir) as store:
+        titledb.lookup_after_backup(cfg, store)
+        assert store.found_name(TITLE) == "Example Platformer"
+        assert store.artwork(TITLE) is None
+    assert item()["name"] == item()["custom_name"] == "My title"
+    http("POST", "/api/titles/" + TITLE, b'{"name":null}')
+    assert item()["name"] == "Example Platformer"
+    http("POST", "/api/titles/0100000000000000", b'{"name":"unknown"}', status=404)
+
+
+def test_failed_unss_upload_reports_profile_and_preserves_backup(client):
+    cfg, http = client
+    with Store(cfg.data_dir) as store:
+        store.set_prefs({"language": "de"})
+        kept = push(store, {"file": b"good"})
+    ticket = http("POST", URL).decode()
+    http("POST", URL + "/" + ticket, b"broken", status=400)
+    event = json.loads(http("GET", "/api/events"))["events"][0]
+    assert event["warning"] and event["title_id"] == TITLE
+    assert all(s in event["message"] for s in ("Anna", TITLE, "fehlgeschlagen", "Invalid ZIP"))
+    assert ticket not in event["message"]
+    with Store(cfg.data_dir) as store:
+        assert unss.latest(store, WHO) == kept
+
+
 def test_jksv_http_and_client_profile_separation(client):
     _cfg, http = client
     url = ROOT + "/import?player=Ana&title=" + LFS

@@ -132,7 +132,15 @@ def build_index(handle: TextIO) -> dict[str, list]:
 
 def _open(url: str, timeout: float):
     request = urllib.request.Request(url, headers={"User-Agent": f"nx2-savekeeper/{__version__}"})
-    return urllib.request.urlopen(request, timeout=timeout)  # noqa: S310 (http(s) or file:, see Config.validate)
+    return urllib.request.urlopen(request, timeout=timeout)  # http(s) or file:, see Config.validate
+
+
+def read_index(store: Store) -> dict | None:
+    try:
+        kept = json.loads((store.root / "titledb" / "index.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return kept if isinstance(kept, dict) and isinstance(kept.get("titles"), dict) else None
 
 
 def load_index(cfg: Config, store: Store, force: bool = False) -> dict[str, list]:
@@ -141,14 +149,12 @@ def load_index(cfg: Config, store: Store, force: bool = False) -> dict[str, list
     folder = store.root / "titledb"
     folder.mkdir(parents=True, exist_ok=True)
     index_path = folder / "index.json"
-    kept: dict | None = None
-    try:
-        kept = json.loads(index_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        kept = None
-    if kept and kept.get("url") == cfg.title_db_url and not force:
-        if time.time() - index_path.stat().st_mtime < REFRESH.total_seconds():
-            return kept["titles"]
+    kept = read_index(store)
+    if (
+        kept and kept.get("url") == cfg.title_db_url and not force
+        and time.time() - index_path.stat().st_mtime < REFRESH.total_seconds()
+    ):
+        return kept["titles"]
     download = folder / f"download.{os.getpid()}-{threading.get_ident()}.part"
     try:
         log.info("fetching the title database from %s", cfg.title_db_url)
@@ -191,7 +197,9 @@ def _icon(url: str, timeout: float) -> tuple[bytes, str] | None:
 def wanted(store: Store) -> tuple[set[str], set[str]]:
     """The titles that could use a name, and those that have no picture at all."""
     title_ids = {row.title_id for row in store.sets() if row.title_id}
-    names = {t for t in title_ids if store.found_name(t) is None or better(SOURCE, store.title_source(t))}
+    # OLED uploads can precede the first Switch 2 backup. Only shelf games need artwork.
+    oled = {row[0] for row in store.db.execute("SELECT DISTINCT title FROM oled_versions")}
+    names = {t for t in title_ids | oled if store.found_name(t) is None or better(SOURCE, store.title_source(t))}
     pictures = {t for t in title_ids if store.artwork(t) is None}
     return names, pictures
 

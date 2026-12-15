@@ -7,8 +7,9 @@ import shutil
 import tempfile
 import urllib.parse
 
-from savekeeper import bridge, unss
+from savekeeper import bridge, titledb, unss
 from savekeeper.lock import Busy, DataLock
+from savekeeper.messages import language, say
 from savekeeper.notify import Notifier
 from savekeeper.restore import RestoreError
 from savekeeper.web import keeper
@@ -115,7 +116,15 @@ def client(handler, path):
         if not title or data:
             raise LookupError("No such upload")
         if revision:
-            result = upload(handler, who, revision)
+            try:
+                result = upload(handler, who, revision)
+            except (ValueError, Busy, OSError) as exc:
+                with handler._store() as store:
+                    reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+                    message = say(language(store), "push_failed", player=who[0],
+                                  title=store.title_name(who[1]) or who[1], error=reason)
+                    store.add_event("error", message, who[1])
+                raise
         else:
             # The client's ticket request uses libcurl POST with no payload
             # callback. Return the final result before 100-continue, like uNSS.
@@ -173,7 +182,17 @@ def admin(handler, url):
         handler._json(handler.server.jobs.start("console-sync", work, title="Console sync"), 202)
     elif path == "/api/console-sync":
         with handler._store() as store:
-            handler._json({"items": bridge.overview(store)})
+            items = bridge.overview(store)
+            # Use the existing index immediately, even when Switch 2 is offline.
+            # A console refresh must never initiate an internet request.
+            if any(not item["name"] for item in items) and store.prefs().get("title_lookup"):
+                index = titledb.read_index(store)
+                if index and index.get("url") == handler.server.cfg.title_db_url:
+                    for item in items:
+                        entry = index["titles"].get(item["title"])
+                        if not item["name"] and isinstance(entry, list) and entry and isinstance(entry[0], str):
+                            item["name"] = entry[0]
+            handler._json({"items": items})
     elif m := re.fullmatch(r"/api/console-sync/([a-f0-9]{32})\.(zip|sar)", path):
         key, fmt = m.groups()
         with tempfile.TemporaryFile(dir=cfg.data_dir) as output:

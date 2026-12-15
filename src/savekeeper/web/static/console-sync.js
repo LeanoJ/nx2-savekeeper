@@ -105,7 +105,17 @@
 
   function row(item) {
     const l = item.link, v = item.history[0];
-    const actions = [button(t("syncBackups"), () => history(item))];
+    const actions = [button(t("syncBackups"), () => history(item)),
+      button(t("rename"), () => textForm({
+        title: t("renameTitle", item.name || item.title),
+        hint: t("renameHint"), value: item.name, max: 120,
+        extra: item.custom_name ? t("removeName") : null,
+        onsave: async (name) => {
+          if (name === item.name) return;
+          await post("/api/titles/" + item.title, {name: name || null});
+          await Promise.all([loadGames(), refresh()]);
+        },
+      }))];
     let status = t("syncWaiting");
     if (!l && item.targets.length) {
       status = t("syncUnlinked");
@@ -139,7 +149,8 @@
     return h("article", {class: "sync-game"},
       h("div", {}, h("strong", {}, nameOf(item)),
         h("small", {}, "OLED · " + when(v.at) + " · " + v.source + (item.switch_at ? "   /   Switch 2 · " + when(item.switch_at) : "")),
-        h("small", {}, l ? l.key + "/" + l.prefix : item.title)),
+        h("small", {}, l ? l.key + "/" + l.prefix : item.title),
+        !l && !item.targets.length ? h("small", {}, t("syncSlotHint")) : null),
       h("span", {class: "sync-state" + (["initial", "conflict", "missing"].includes(l?.state) ? " warn" : "")}, status),
       h("div", {class: "sync-actions"}, actions));
   }

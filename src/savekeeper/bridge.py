@@ -166,6 +166,7 @@ def overview(store: Store) -> list[dict]:
             "player": who[0],
             "title": who[1],
             "name": store.title_name(who[1]),
+            "custom_name": store.custom_name(who[1]),
             "history": [{"id": k, "at": t, "source": s, "digest": d} for k, t, s, d in history],
         }
         try:
