@@ -7,7 +7,9 @@ save while a game or the album runs, and fails the run if a read-only save was c
 import base64
 import hashlib
 import os
+import random
 import shutil
+import socket
 import struct
 import subprocess
 import threading
@@ -51,7 +53,9 @@ def packet(files):
 def service(tmp_path_factory):
     out = tmp_path_factory.mktemp("sysmodule") / "savekeeper-sync"
     source = os.environ.get("SYSMODULE_SOURCE", HERE.parent / "oled" / "sysmodule" / "main.cpp")
-    subprocess.run(["g++", "-std=c++20", "-O1", "-I", HERE / "sysmodule_host", source, "-o", out], check=True)
+    # Network waits of 2 s instead of 60 s, so that a stuck server costs the tests little time.
+    flags = ["-std=c++20", "-O1", "-DSK_IO_TIMEOUT_S=2", "-I", HERE / "sysmodule_host"]
+    subprocess.run(["g++", *flags, source, "-o", out], check=True)
     return out
 
 
@@ -155,8 +159,12 @@ def setup(service, client, console, tmp_path):
 
 @pytest.fixture
 def old_server():
-    """A server that does not know the mode "nur hochladen" and answers with the Switch 2 save."""
+    """A server that does not know the mode "nur hochladen" and answers with the Switch 2 save.
+
+    behaviour "silent" takes the whole upload and never answers, "stalled" stops reading after the head.
+    """
     seen = []
+    state = SimpleNamespace(behaviour="old", release=threading.Event())
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -164,8 +172,14 @@ def old_server():
             self.reply(TITLE.encode() + b"\n")
 
         def do_POST(self):
+            if state.behaviour == "stalled":
+                state.release.wait(30)
+                return
             body = self.rfile.read(int(self.headers["Content-Length"]))
             seen.append(("POST", self.path, self.headers, body))
+            if state.behaviour == "silent":
+                state.release.wait(30)
+                return
             self.reply(packet({"caption.sav": b"newer on the switch 2"}))
 
         def reply(self, data):
@@ -177,10 +191,17 @@ def old_server():
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class Server(ThreadingHTTPServer):
+        def server_bind(self):
+            # A small window: when the server stops reading, the sender soon has nowhere to put its data.
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            super().server_bind()
+
+    server = Server(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_address[1]}", seen=seen)
+    yield SimpleNamespace(url=f"http://127.0.0.1:{server.server_address[1]}", seen=seen, state=state)
+    state.release.set()
     server.shutdown()
     server.server_close()
 
@@ -258,6 +279,27 @@ def test_an_old_server_cannot_hand_over_a_save(service, old_server, tmp_path):
     for headers in head, sent:
         assert headers["X-Savekeeper"] == "keeper-v1" and headers["X-Savekeeper-Mode"] == "upload-only"
         assert headers["Authorization"] == "Basic " + base64.b64encode(b"oled:geheim").decode()
+
+
+@pytest.mark.parametrize("behaviour", ["silent", "stalled"])
+def test_a_stuck_server_does_not_stop_the_service(service, old_server, tmp_path, behaviour):
+    """Version 0.1.0 stood still on the OLED in its first upload. Every wait now has a time limit."""
+    old_server.state.behaviour = behaviour
+    oled = Console(service, tmp_path / "oled", old_server.url)
+    oled.configure(profiles=PROFILES[:1])
+    # More than the buffers on both ends hold, so that a server that stops reading really stops the upload.
+    oled.put(ANNA, {**ANNA_FILES, "big.sav": random.Random(1).randbytes(6 << 20)})
+    log = oled.run(400)  # the first round at 30 s, a retry 5 minutes later
+
+    if behaviour == "silent":
+        # The same problem twice is logged once.
+        assert said(log, "Anna", "nicht hochgeladen - keine Antwort vom Server (Zeitlimit)") == 1
+    else:
+        assert said(log, "Anna", "nicht hochgeladen - Senden abgebrochen bei ") >= 1
+        assert "Server nimmt nichts mehr an (Zeitlimit)" in log
+    assert "Durchlauf (Wiederholung)" in log
+    assert not oled.marker(ANNA, USER).exists() and not (oled.folder / "state.txt").exists()
+    assert not (oled.folder / "upload.tmp").exists()
 
 
 @pytest.mark.parametrize(

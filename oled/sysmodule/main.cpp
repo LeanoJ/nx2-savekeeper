@@ -17,7 +17,6 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/time.h>
 #include <unistd.h>
 #include <algorithm>
 #include <cerrno>
@@ -32,7 +31,7 @@
 
 using namespace std;
 
-#define VERSION "0.1.0"
+#define VERSION "0.1.1"
 #define OWN_ID "4200534156454B50"
 #define HOME "sdmc:/switch/Savekeeper/"
 #define FOLDER HOME "sysmodule/"
@@ -70,7 +69,13 @@ constexpr u64 LIMIT = 16 << 20;  // wie die App: Paket mit Namen und Pruefsumme
 constexpr size_t MAX_FILES = 1024;
 constexpr size_t REPLY_LIMIT = 16 << 10;
 constexpr int CONNECT_TIMEOUT_MS = 6000;
-constexpr int IO_TIMEOUT_S = 60;
+// So lange darf eine Verbindung ohne Fortschritt bleiben. Die Tests setzen es herunter.
+#ifndef SK_IO_TIMEOUT_S
+#define SK_IO_TIMEOUT_S 60
+#endif
+constexpr int IO_TIMEOUT_MS = SK_IO_TIMEOUT_S * 1000;
+// Kleine Stuecke je send(): die Socketschicht hat nur wenig Speicher (siehe networkReady).
+constexpr size_t SEND_CHUNK = 0x2000;
 constexpr Result PROCESS_NOT_FOUND = MAKERESULT(15, 1);  // pm: kein solcher Prozess
 constexpr u64 ALBUM = 0x010000000000100D;  // hier laufen Homebrew-Apps wie JKSV oder Savekeeper OLED
 const char* const MOUNT = "skread";
@@ -421,12 +426,14 @@ static const char* describe(Activity a) {
 
 static bool networkReady(int waitSeconds) {
     if (!g_sockets) {
-        // Kleine Puffer: sie kommen aus dem Heap. Gesendet wird ohnehin in Bloecken von 32 KiB.
+        // Die Werte des uNSS-Sysmoduls, auf echter Hardware mit Uploads erprobt. Der Speicher der Socketschicht
+        // (104 KiB, aus dem Heap) ist die Summe der Hoechstwerte. Version 0.1.0 hatte nur 56 KiB und sendete
+        // blockierend in 32-KiB-Stuecken: der erste Upload von 3,4 MB blieb auf der OLED ohne Fehler stehen.
         static const SocketInitConfig config = {
-            .tcp_tx_buf_size = 0x4000,
-            .tcp_rx_buf_size = 0x2000,
+            .tcp_tx_buf_size = 0x2000,
+            .tcp_rx_buf_size = 0x4000,
             .tcp_tx_buf_max_size = 0x8000,
-            .tcp_rx_buf_max_size = 0x4000,
+            .tcp_rx_buf_max_size = 0x10000,
             .udp_tx_buf_size = 0x800,
             .udp_rx_buf_size = 0x1000,
             .sb_efficiency = 1,
@@ -515,23 +522,63 @@ static int connectTo(const Config& c, string& error) {
             return -1;
         }
     }
-    fcntl(fd, F_SETFL, flags);
-    timeval timeout{IO_TIMEOUT_S, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+    // Der Socket bleibt nicht blockierend. Jedes Warten laeuft ueber poll() mit Zeitlimit: so kann eine stehende
+    // Verbindung den Dienst nicht anhalten, und das Protokoll sagt, wo es stehen blieb.
     return fd;
 }
 
-static bool sendAll(int fd, const void* data, size_t size) {
+static u64 millis() { return armGetSystemTick() / (armGetSystemTickFreq() / 1000); }
+
+static bool waitFor(int fd, short events) {
+    pollfd ready{fd, events, 0};
+    int n;
+    do n = poll(&ready, 1, IO_TIMEOUT_MS);
+    while (n < 0 && errno == EINTR);
+    return n > 0;
+}
+
+// Bereit gemeldet, aber gerade kein Platz oder nichts da. ENOBUFS: die Socketschicht hat keinen Speicher frei.
+static bool busy(int e) { return e == EAGAIN || e == EWOULDBLOCK || e == EINTR || e == ENOBUFS; }
+
+static string kb(u64 bytes) { return to_string((bytes + 1023) / 1024); }
+
+// Sendet alles oder sagt in why, warum nicht. Ohne Fortschritt wird hoechstens IO_TIMEOUT_MS gewartet.
+static bool sendAll(int fd, const void* data, size_t size, u64& done, string& why) {
     auto p = static_cast<const char*>(data);
+    u64 since = millis();
     while (size) {
-        ssize_t n = send(fd, p, size, MSG_NOSIGNAL);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        p += n;
-        size -= size_t(n);
+        if (!waitFor(fd, POLLOUT)) {
+            why = "Server nimmt nichts mehr an (Zeitlimit)";
+            return false;
+        }
+        ssize_t n = send(fd, p, min(size, SEND_CHUNK), MSG_NOSIGNAL | MSG_DONTWAIT);
+        int e = errno;
+        if (n > 0) {
+            p += n;
+            size -= size_t(n);
+            done += u64(n);
+            since = millis();
+        } else if (n < 0 && busy(e)) {
+            if (millis() - since >= u64(IO_TIMEOUT_MS)) {
+                why = "kein Platz im Sendepuffer (Fehler " + to_string(e) + ")";
+                return false;
+            }
+            svcSleepThread(20000000ULL);
+        } else {
+            why = n == 0 ? string("Verbindung geschlossen") : "Fehler " + to_string(e) + " (" + strerror(e) + ")";
+            return false;
+        }
     }
     return true;
+}
+
+// Kopf und, falls angegeben, der ganze Rumpf sind da. Dann muss nicht auf das Schliessen gewartet werden.
+static bool complete(const string& raw) {
+    size_t end = raw.find("\r\n\r\n");
+    if (end == string::npos) return false;
+    string headers = lower(raw.substr(0, end));
+    size_t at = headers.find("\r\ncontent-length:");
+    return at != string::npos && raw.size() - end - 4 >= size_t(strtoull(headers.c_str() + at + 17, nullptr, 10));
 }
 
 // Eine Anfrage mit "Connection: close". Der Rumpf eines POST kommt aus einer Datei. Die Antwort ist hoechstens
@@ -547,7 +594,9 @@ static Reply request(const Config& c, const char* method, const string& path, FI
     if (!c.password.empty()) head += "Authorization: Basic " + base64("oled:" + c.password) + "\r\n";
     if (body) head += "Content-Type: application/octet-stream\r\nContent-Length: " + to_string(size) + "\r\n";
     head += "\r\n";
-    bool sent = sendAll(fd, head.data(), head.size());
+    u64 headSent = 0, done = 0;
+    string why;
+    bool sent = sendAll(fd, head.data(), head.size(), headSent, why);
     for (u64 left = body ? size : 0; sent && left;) {
         size_t n = fread(g_buffer, 1, size_t(min<u64>(left, sizeof(g_buffer))), body);
         if (!n) {
@@ -555,22 +604,42 @@ static Reply request(const Config& c, const char* method, const string& path, FI
             close(fd);
             return reply;
         }
-        sent = sendAll(fd, g_buffer, n);
+        sent = sendAll(fd, g_buffer, n, done, why);
         left -= n;
     }
     // Auch nach einem Sendefehler lesen: der Server antwortet bei 401 oder 400, bevor er alles gelesen hat.
     string raw;
     char chunk[2048];
-    while (raw.size() <= REPLY_LIMIT + 4096) {
-        ssize_t n = recv(fd, chunk, sizeof(chunk), 0);
-        if (n < 0 && errno == EINTR) continue;
+    bool silent = false;
+    u64 since = millis();
+    while (raw.size() <= REPLY_LIMIT + 4096 && !complete(raw)) {
+        if (!waitFor(fd, POLLIN)) {
+            silent = true;
+            break;
+        }
+        ssize_t n = recv(fd, chunk, sizeof(chunk), MSG_DONTWAIT);
+        int e = errno;
+        if (n < 0 && busy(e)) {
+            if (millis() - since >= u64(IO_TIMEOUT_MS)) {
+                silent = true;
+                break;
+            }
+            svcSleepThread(20000000ULL);
+            continue;
+        }
         if (n <= 0) break;
         raw.append(chunk, size_t(n));
+        since = millis();
     }
     close(fd);
     size_t end = raw.find("\r\n\r\n");
     if (!raw.starts_with("HTTP/1.") || raw.size() < 12 || end == string::npos) {
-        reply.error = sent ? "keine gueltige Antwort vom Server" : "Verbindung beim Senden abgebrochen";
+        if (!sent) {
+            reply.error = body ? "Senden abgebrochen bei " + kb(done) + " von " + kb(size) + " KB - " + why
+                               : "Anfrage nicht gesendet - " + why;
+        } else {
+            reply.error = silent ? "keine Antwort vom Server (Zeitlimit)" : "keine gueltige Antwort vom Server";
+        }
         return reply;
     }
     reply.status = atoi(raw.c_str() + 9);
@@ -879,6 +948,7 @@ static Step syncTitle(Round& r, const Profile& p, AccountUid uid, const string& 
     }
     FILE* in = fopen(STAGE_PATH, "rb");
     Reply reply;
+    const u64 started = millis();
     if (in) {
         reply = request(r.config, "POST", route + "/" + title, in, staged.size);
         fclose(in);
@@ -886,6 +956,7 @@ static Step syncTitle(Round& r, const Profile& p, AccountUid uid, const string& 
         reply.error = "Zwischenspeicher auf der SD nicht lesbar";
     }
     remove(STAGE_PATH);
+    const string took = " (" + kb(staged.size) + " KB, " + to_string((millis() - started + 500) / 1000) + " s)";
 
     string answer, text;
     if (!reply.error.empty() || reply.status == 401 || reply.status >= 500) {
@@ -927,7 +998,7 @@ static Step syncTitle(Round& r, const Profile& p, AccountUid uid, const string& 
         if (answer == "STORED") r.uploaded++;
     }
     r.notes[key] = "";
-    logLine(who + text);
+    logLine(who + text + took);
     r.state[key] = {digest, answer};
     saveState(r.state);
     return Step::Next;
