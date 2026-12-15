@@ -1,5 +1,6 @@
 """Runs oled/main.cpp on this PC: a pretend save slot (tests/oled_host) against the real server."""
 
+import hashlib
 import os
 import random
 import shutil
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from conftest import LFS, USER, make_config, start_server
+from test_oled_sysmodule import packet
 
 from savekeeper import bridge
 from savekeeper.backup import backup
@@ -156,3 +158,63 @@ def test_many_small_and_empty_files(setup):
     play(files)
     assert oled.start(journal=8 * BLOCK) == "Uebernommen und geprueft"
     assert oled.files() == files
+
+
+def test_every_profile_in_one_run(app, client, console, tmp_path):
+    """Anna, Ben and Cleo share the OLED. One start of the app handles each of them, no config edits."""
+    cfg, http = client
+    ben, cleo = "fedcba9876543210fedcba9876543210", "00112233445566778899aabbccddeeff"
+    mine = {"slot.sav": b"ben" * 30}
+    (console / "nx2-flow" / "games" / f"Platformer [{LFS}][v0].nsp").write_bytes(b"package")
+    server = start_server("ttx", console)
+    switch = make_config(server, cfg.data_dir)
+    switch.unss_enabled = True
+
+    def snapshot():
+        with Store(cfg.data_dir) as store:
+            backup(switch, store, force_fetch=True, foreground=True)
+
+    snapshot()
+    with Store(cfg.data_dir) as store, store.db:
+        store.db.execute("INSERT INTO sync_profiles VALUES ('Ben',?)", (ben,))
+    home = tmp_path / "oled"
+    sd = home / "sdmc:" / "switch" / "Savekeeper"
+    (sd / "sysmodule").mkdir(parents=True)
+    # Anna as before. Ben in config.txt as well, Cleo only in the service's config.ini.
+    (sd / "config.txt").write_text(f"http://127.0.0.1:{http.port}\r\nAnna\r\n{USER}\r\n\r\nprofil={ben} Ben\r\n")
+    (sd / "sysmodule" / "config.ini").write_text(
+        f"aktiv=1\nserver=http://127.0.0.1:{http.port}\nprofil={USER} Anna\nprofil={cleo} Cleo\nprofil={ben} Anna\n"
+    )
+    slots = home / "slots"
+    (slots / ("0" * 15 + "3" + "0" * 15 + "4")).mkdir(parents=True)
+    (slots / ("0" * 15 + "3" + "0" * 15 + "4") / "slot.sav").write_bytes(mine["slot.sav"])
+    env = {**os.environ, "SLOTS": str(slots), "ACCOUNTS": "Anna=1:2,Ben=3:4", "TITLE": TITLE, "JOURNAL": str(JOURNAL)}
+
+    def start():
+        run = subprocess.run([app], cwd=home, env=env, capture_output=True, text=True)
+        assert run.returncode == 0, run.stdout + run.stderr
+        return run.stdout
+
+    try:
+        out = start()
+        assert "--- Anna ---" in out and "--- Ben ---" in out and "--- Cleo ---" in out
+        assert out.index("--- Anna ---") < out.index("--- Ben ---") < out.index("--- Cleo ---")
+        # Anna's empty slot is filled from the Switch 2.
+        anna = out[out.index("--- Anna ---") : out.index("--- Ben ---")]
+        assert f"{TITLE} ... Uebernommen und geprueft" in anna
+        assert (slots / ("0" * 15 + "1" + "0" * 15 + "2") / "caption.sav").read_bytes() == b"caption"
+        # Ben has no folder on the Switch 2 yet: his OLED save goes up and stays as it is.
+        ben_part = out[out.index("--- Ben ---") : out.index("--- Cleo ---")]
+        assert f"{TITLE} ... OLED gesichert, Switch 2 ausstehend" in ben_part
+        assert (sd / f"{'0' * 15}3{'0' * 15}4-{ben}-{TITLE}.sha").read_bytes() == hashlib.sha256(packet(mine)).digest()
+        # Cleo has no profile on this OLED. That is reported and stops nobody.
+        assert "Cleo: OLED-Profil fehlt oder ist nicht eindeutig" in out
+        assert "passt nicht zu einem anderen Profil - uebersprungen" in out
+
+        # The next backup creates Ben's folder on the Switch 2. Then the app finds both sides equal.
+        snapshot()
+        assert (console / "nx2-flow" / LFS / "lfs-save" / ben / "slot.sav").read_bytes() == mine["slot.sav"]
+        out = start()
+        assert out.count(f"{TITLE} ... Synchronisiert") == 2
+    finally:
+        server.stop()

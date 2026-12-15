@@ -151,6 +151,7 @@ def setup(service, client, console, tmp_path):
         snapshot=snapshot,
         state=state,
         versions=oled_versions,
+        data=cfg.data_dir,
         switch_file=console / "nx2-flow" / LFS / "lfs-save" / USER / "caption.sav",
         tmp=tmp_path,
     )
@@ -265,6 +266,24 @@ def test_a_newer_switch_2_save_is_never_written(setup):
     assert oled.mounts().count(f"{ANNA}/{TITLE}") == 3
     # The app still takes the copy over as before.
     assert b"switch update" in s.http("POST", url, packet(ANNA_FILES), {"X-Savekeeper": "keeper-v1"})
+
+
+def test_a_game_new_to_the_switch_2_goes_up(setup):
+    """Cleo plays a game on the OLED that only the others have on the Switch 2."""
+    s, oled = setup, setup.oled
+    cleo, mine = "00000000000000050000000000000006", {"cleo.sav": b"cleo" * 20}
+    third = "00112233445566778899aabbccddeeff"
+    with Store(s.data) as store, store.db:
+        store.db.execute("INSERT INTO sync_profiles VALUES ('Cleo',?)", (third,))
+    oled.configure(profiles=PROFILES + (("Cleo", third),))
+    oled.put(cleo, mine)
+    log = oled.run(100, ACCOUNTS=ACCOUNTS + ",Cleo=5:6")
+    assert said(log, "Cleo", STORED) == 1 and s.versions("Cleo") == 1
+    assert oled.marker(cleo, third).read_bytes() == hashlib.sha256(packet(mine)).digest()
+    assert oled.files(cleo) == mine
+    # Unchanged: not sent again.
+    log = oled.run(100, ACCOUNTS=ACCOUNTS + ",Cleo=5:6")
+    assert said(log, "Cleo", STORED) == 1 and s.versions("Cleo") == 1
 
 
 def test_an_old_server_cannot_hand_over_a_save(service, old_server, tmp_path):

@@ -1,6 +1,6 @@
 # Savekeeper OLED
 
-Starte die App in der emuMMC über das Album, wenn alle Spiele geschlossen sind. Sie gleicht die installierten Spiele des konfigurierten Profils ab und zeigt pro Titel die ID und das Ergebnis. Mit **+** beendest du die App. Sie läuft nur während des Aufrufs. Die Installation eines Spiels löst keinen Hintergrunddienst aus.
+Starte die App in der emuMMC über das Album, wenn alle Spiele geschlossen sind. Sie gleicht die installierten Spiele aller eingetragenen Profile nacheinander ab und zeigt je Profil pro Titel die ID und das Ergebnis. Mit **+** beendest du die App. Sie läuft nur während des Aufrufs. Die Installation eines Spiels löst keinen Hintergrunddienst aus.
 
 Optional lädt der [Savekeeper-Dienst](#hintergrunddienst) geänderte Spielstände nach jedem Spiel automatisch hoch. Er schreibt nie einen Spielstand auf die OLED. Einen neueren Switch-2-Stand übernimmst du weiterhin mit der App.
 
@@ -14,6 +14,16 @@ Optional lädt der [Savekeeper-Dienst](#hintergrunddienst) geänderte Spielstän
 http://192.0.2.20:8080
 Spieler
 0123456789abcdef0123456789abcdef
+```
+
+Ab 0.3.4 gleicht die App mehrere Personen in einem Lauf ab. Jede weitere Person steht als eigene Zeile `profil=<Benutzer-ID> <Profilname>` ab Zeile 4 der `config.txt`, wie beim [Hintergrunddienst](#installation). Ohne Passwort darf Zeile 4 leer bleiben oder gleich die erste `profil=`-Zeile sein. Ist der Dienst eingerichtet, liest die App zusätzlich die `profil=`-Zeilen aus seiner `config.ini`. Dann musst du keine Person doppelt eintragen. Eine Zeile, deren ID oder Name schon für eine andere Person vergeben ist, überspringt die App mit einem Hinweis. Fehlt ein Profil auf der OLED, geht es mit den übrigen weiter.
+
+```text
+http://192.0.2.20:8080
+Spieler
+0123456789abcdef0123456789abcdef
+
+profil=fedcba9876543210fedcba9876543210 Zweitprofil
 ```
 
 Die Zuordnung gilt für alle passenden Spiele dieses Benutzerordners. Prüfe, dass er durchgehend zur richtigen Person gehört. Die App bearbeitet nur eigene Kontospielstände. Sie überspringt mehrdeutige Zuordnungen, geräteweite Daten, BCAT und Ordner ohne passende Benutzer-ID. Das Übertragungslimit beträgt 16 MiB einschließlich Dateinamen und Prüfsumme sowie 1024 Dateien pro Spiel. Spielversion und DLC müssen kompatibel sein.
@@ -34,6 +44,7 @@ Der PC muss die OLED per FTP und den Server erreichen. Ob die OLED den Server er
 - **Bereits gespielt** – Bei unbekanntem abweichendem Stand stoppt der Erstabgleich. Bewahre beide Stände auf und prüfe sie separat. Lösche den lokalen Stand nicht. Identische Daten bilden einen gemeinsamen Ausgangsstand. Die App speichert dazu eine Prüfsumme neben der NRO.
 - **Weiter auf der OLED** – Nach dem Spielen auf der Switch 2 zuerst den erfolgreichen Server-Backupzeitpunkt prüfen. Dann Savekeeper OLED öffnen. Eine geänderte Switch-2-Sicherung wird nur bei unverändertem lokalem Ausgangsstand, passender Dateiliste und ohne auffällig geschrumpfte Dateien übernommen. Ausgangsstand ist der letzte OLED-Stand auf dem Server, auch wenn er per uNSS oder JKSV-Import dorthin kam.
 - **Weiter auf der Switch 2** – Nach Spielende Savekeeper OLED öffnen. Lokaler Fortschritt wird bei eindeutiger Zuordnung versioniert. Bei FTP erfordert das Zurückschreiben eine Bestätigung in der Weboberfläche. Für den automatischen Rückweg nach einem erfolgreichen Test bei gleichem Stand **Automatik aktivieren** und den Transferbildschirm mit TTX verwenden. Vor dem Spielen den Abgleich prüfen.
+- **Neues Spiel für ein Profil** – Spielt eine Person auf der OLED ein Spiel, das auf der Switch 2 bisher nur andere Profile haben, lädt die App den OLED-Stand hoch und meldet `OLED gesichert, Switch 2 ausstehend`. Der Hintergrunddienst macht das ebenso. Voraussetzung: Savekeeper ab dieser Version, das Spiel nutzt auf der Switch 2 den Standardordner `lfs-save`, und die Person ist unter **Konsolenabgleich → Profil** ihrer Switch-2-Benutzer-ID zugeordnet. Die nächste Sicherung legt daraus den Ordner auf der Switch 2 an. Liegt der Spielordner dort schon, braucht es bei FTP einmal **Jetzt abgleichen** oder den TTX-Transferbildschirm. uNSS ist dafür nicht nötig.
 - **Konflikt** – Bei unabhängigen Änderungen bleiben beide Stände getrennt. Nutze keine zweite Synchronisations-App parallel für dieselben Titel.
 
 ## Fehlersuche
@@ -50,6 +61,8 @@ Die App zeigt beim Start die Serveradresse aus der `config.txt` und die IP-Adres
 | `Server bietet 0 Spiele …` | Verbindung klappt, aber zu dieser Benutzer-ID gibt es keine eindeutige Switch-2-Sicherung. ID und letzte Sicherung prüfen. |
 | `Speichern fehlgeschlagen (Fehler …)` | Die Konsole hat das Speichern abgelehnt. Ein vorhandener Stand wird immer in einem einzigen Vorgang ersetzt und bleibt bei einem Fehler unverändert. Ist die Änderung dafür zu groß, den Switch-2-Stand über JKSV wiederherstellen. Vor 0.3.3 trat das auch bei leerem Speicherplatz auf. |
 | `Konflikt - Stand bleibt erhalten` | Die OLED hat schon einen eigenen, abweichenden Stand. Die App überschreibt ihn nicht. |
+| `<Name>: OLED-Profil fehlt oder ist nicht eindeutig` | Kein oder mehr als ein Profil auf der OLED trägt genau diesen Namen. Groß- und Kleinschreibung beachten. Die übrigen Profile gleicht die App trotzdem ab. |
+| `… - uebersprungen` | Eine `profil=`-Zeile ist falsch geschrieben, oder ihre ID oder ihr Name gehört schon zu einer anderen Person. |
 
 Zum Test vom PC aus im selben Netz wie die OLED: `http://SERVER:8080/users/test/keeper/0123456789abcdef0123456789abcdef` im Browser öffnen. `Invalid client` bedeutet, dass der Server erreichbar ist und der Abgleich aktiv ist. `Console sync disabled` bedeutet, dass `UNSS_ENABLED` fehlt.
 
@@ -62,6 +75,7 @@ Der Savekeeper-Dienst ist ein Atmosphère-Sysmodul (Programm-ID `4200534156454B5
 - Er schreibt nie einen Spielstand auf die OLED. Liegt auf dem Server ein neuerer Switch-2-Stand, vermerkt er das nur im Protokoll. Übernehmen musst du ihn wie bisher mit Savekeeper OLED.
 - Solange ein Spiel läuft, fasst er keinen Spielstand an. Das gilt auch für ein im HOME-Menü angehaltenes Spiel und für das Album mit Homebrew wie JKSV oder Savekeeper OLED. Startet ein Spiel mitten im Durchlauf, bricht er ab und macht nach dem Schließen weiter.
 - Zur Switch 2 kommt ein hochgeladener Stand wie bisher: mit **Automatik aktivieren** für den Slot und dem TTX-Transferbildschirm oder manuell mit **Zur Switch 2**.
+- Ab 0.1.3 lädt er auch den ersten OLED-Stand eines Spiels hoch, das die Person auf der Switch 2 noch nicht hat. Die Voraussetzungen stehen unter [Neues Spiel für ein Profil](#erster-start-und-folgesynchronisation).
 
 ### Voraussetzungen
 
@@ -92,7 +106,7 @@ Vor dem ersten Einsatz die Spielstände der OLED mit JKSV sichern.
 
    - `server` und `passwort` sind dieselben Werte wie in der `config.txt` der App. Ohne Portangabe gilt Port 80.
    - `intervall` gilt, solange kein Spiel beendet wird: 15 bis 1440 Minuten, ohne Eintrag 60.
-   - Je Person eine `profil=`-Zeile: zuerst die 32-stellige Benutzer-ID aus dem Switch-2-Ordner `lfs-save`, dann der Profilname auf der OLED. Auf Groß- und Kleinschreibung achten.
+   - Je Person eine `profil=`-Zeile: zuerst die 32-stellige Benutzer-ID aus dem Switch-2-Ordner `lfs-save`, dann der Profilname auf der OLED. Auf Groß- und Kleinschreibung achten. Beliebig viele Personen sind möglich. Savekeeper OLED ab 0.3.4 übernimmt diese Zeilen.
    - BOM, Windows-Zeilenenden und Kommentarzeilen mit `#` sind erlaubt.
 4. Starte die Konsole neu. Der Dienst wartet 30 Sekunden, bis die Systemmodule laufen, und gleicht dann zum ersten Mal ab. Das Ergebnis steht in `sdmc:/switch/Savekeeper/sysmodule/log.txt`.
 
@@ -147,7 +161,7 @@ Der Dienst belegt 512 KiB Arbeitsspeicher und 32 KiB Stack aus dem Systemspeiche
 ### Grenzen von Stufe 1
 
 - Nur hochladen. Einen Switch-2-Stand bringt weiterhin Savekeeper OLED auf die OLED.
-- Nur Kontospielstände der eingetragenen Profile und nur Spiele, die der Server für diese Benutzer-ID eindeutig anbietet. Geräteweite Spielstände, BCAT und mehrdeutige Zuordnungen bleiben außen vor.
+- Nur Kontospielstände der eingetragenen Profile und nur Spiele, die der Server für diese Benutzer-ID eindeutig anbietet oder als neues Spiel des Profils annimmt. Geräteweite Spielstände, BCAT und mehrdeutige Zuordnungen bleiben außen vor.
 - Höchstens 16 MiB einschließlich Dateinamen und Prüfsumme und 1024 Dateien pro Spiel.
 - Nur HTTP im Heimnetz, ohne Verschlüsselung. Das Passwort steht im Klartext auf der SD-Karte.
 - Während ein Spiel läuft, wird nichts übertragen, auch wenn es stundenlang offen bleibt. Fortschritt geht dabei nicht verloren: Er wird nach dem Schließen hochgeladen.

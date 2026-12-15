@@ -2,6 +2,11 @@
 
 With ``X-Savekeeper-Mode: upload-only`` (the OLED background service) the answer never carries
 save data: where the app would receive the Switch 2 copy, the service gets ``BEHIND`` instead.
+
+With ``X-Savekeeper-Features: first-copy`` the list also names, as ``<title> first``, games the Switch 2
+has in its default LayeredFS slot, but not yet for this account. The OLED may send its save for them. The
+server keeps it as an OLED version, like a uNSS push, and the opt-in profile sync creates the Switch 2
+folder from it. Nothing ever comes back for these games.
 """
 
 from __future__ import annotations
@@ -96,6 +101,47 @@ def slots(store: Store, player, uid):
         yield title, (key, prefix, bool(collisions))
 
 
+def first_titles(store: Store, player, uid):
+    """Games with a default LayeredFS slot on the Switch 2 that has no folder for this account yet.
+
+    Only for a person whose Switch 2 account is assigned in the profile sync: nothing else would ever
+    create the folder.
+    """
+    if not store.db.execute("SELECT 1 FROM sync_profiles WHERE player=? AND uid=?", (player, uid)).fetchone():
+        return
+    for title in sorted({s.title_id for s in store.sets() if s.title_id and s.key == s.title_id + "/lfs-save"}):
+        if any(t["prefix"].lower() == uid + "/" for t in bridge.targets(store, title)):
+            continue
+        if store.db.execute(
+            "SELECT 1 FROM console_links WHERE player=? AND title=? "
+            "UNION SELECT 1 FROM sync_exclusions WHERE player=? AND title=?",
+            (player, title, player, title),
+        ).fetchone():
+            continue
+        yield title
+
+
+def keep(store, who, local):
+    """Store an OLED snapshot as a new OLED version. Keep BCAT separate."""
+    with io.BytesIO() as data:
+        with zipfile.ZipFile(data, "w") as archive:
+            for name, content in local.items():
+                archive.writestr("saves/" + name, content)
+        data.seek(0)
+        unss.ingest(store, who, unss.issue(store, who), data, keeper=True)
+
+
+def first_copy(store, who, body):
+    """The OLED save of a game this account has not played on the Switch 2 yet."""
+    if body == b"EMPTY":
+        raise LookupError("Nothing on the Switch 2 for this account yet")
+    local = unpack(body)
+    last = unss.latest(store, who)
+    if not last or unss.scope(unss.revision_files(store, last), "saves/") != refs(local):
+        keep(store, who, local)
+    return b"STORED"
+
+
 def exchange(store, who, slot, body, *, upload_only=False):
     key, prefix, linked = slot
     if upload_only and body == b"EMPTY":
@@ -143,13 +189,8 @@ def exchange(store, who, slot, body, *, upload_only=False):
             return b"BEHIND" if upload_only else pack(store, remote)
         return b"REVIEW"
     if files != previous or source != ("Keeper",):
-        # Keep BCAT separate. Never turn this snapshot into a legacy uNSS pull offer.
-        with io.BytesIO() as data:
-            with zipfile.ZipFile(data, "w") as archive:
-                for name, content in local.items():
-                    archive.writestr("saves/" + name, content)
-            data.seek(0)
-            unss.ingest(store, who, unss.issue(store, who), data, keeper=True)
+        # Never turn this snapshot into a legacy uNSS pull offer.
+        keep(store, who, local)
         if not linked:
             bridge.pair(store, who, key, prefix)
         else:
@@ -171,16 +212,23 @@ def handle(handler, match):
     mode = handler.headers.get("X-Savekeeper-Mode")
     if mode not in MODES:
         raise ValueError("Unknown keeper mode")
+    first = "first-copy" in handler.headers.get("X-Savekeeper-Features", "").split()
     if title is None and handler.command == "GET":
         with handler._store() as store:
-            result = "".join(t + "\n" for t, _ in slots(store, who[0], uid)).encode()
+            lines = [t for t, _ in slots(store, who[0], uid)]
+            if first:
+                lines += [t + " first" for t in first_titles(store, who[0], uid)]
+            result = "".join(line + "\n" for line in lines).encode()
     elif title and handler.command == "POST":
         body = handler._body(LIMIT)
         with DataLock(handler.server.cfg.data_dir, wait=8), handler._store() as store:
             slot = dict(slots(store, who[0], uid)).get(title)
-            if not slot:
+            if slot:
+                result = exchange(store, who, slot, body, upload_only=MODES[mode])
+            elif first and title in first_titles(store, who[0], uid):
+                result = first_copy(store, who, body)
+            else:
                 raise LookupError("No matching account slot")
-            result = exchange(store, who, slot, body, upload_only=MODES[mode])
     else:
         raise LookupError("Invalid request")
     handler._send(

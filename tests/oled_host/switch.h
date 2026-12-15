@@ -1,5 +1,7 @@
 // A pretend console for tests/test_oled_app.py: just enough libnx to run oled/main.cpp on a PC.
-// The save slot lives in $SLOT, the mounted copy in "save:", the SD card in "sdmc:".
+// One profile: $PLAYER with its save slot in $SLOT. Several: $ACCOUNTS ("Anna=1:2,Ben=3:4", nickname=account id)
+// with a slot per account in $SLOTS/<account id as 32 hex digits>. The mounted copy is in "save:", the SD card
+// in "sdmc:".
 // Like the real one, a commit fails when it touches more 16 KiB blocks than the journal holds,
 // and whatever was not committed is gone after unmounting.
 #pragma once
@@ -33,9 +35,31 @@ inline std::string read(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), {}};
 }
+struct Account { std::string name; u64 id[2]; };
+inline std::vector<Account> accounts() {
+    std::string list = env("ACCOUNTS");
+    if (list.empty()) return {{env("PLAYER"), {1, 2}}};
+    std::vector<Account> out;
+    for (size_t at = 0; at < list.size();) {
+        size_t end = list.find(',', at);
+        if (end == std::string::npos) end = list.size();
+        std::string item = list.substr(at, end - at);
+        size_t eq = item.find('='), colon = item.find(':');
+        out.push_back({item.substr(0, eq), {std::stoull(item.substr(eq + 1, colon - eq - 1)), std::stoull(item.substr(colon + 1))}});
+        at = end + 1;
+    }
+    return out;
+}
+inline std::string slot(const u64 id[2]) {
+    if (env("SLOTS").empty()) return env("SLOT");
+    char hex[40];
+    snprintf(hex, sizeof(hex), "%016llx%016llx", (unsigned long long)id[0], (unsigned long long)id[1]);
+    return (fs::path(env("SLOTS")) / hex).string();
+}
+inline std::string mounted;  // the slot behind "save:"
 inline size_t touched() {
     const size_t block = 0x4000;
-    const fs::path slot = env("SLOT");
+    const fs::path slot = mounted;
     size_t blocks = 0;
     bool entries = false;
     for (const auto& e : fs::recursive_directory_iterator("save:")) {
@@ -63,16 +87,23 @@ inline int commits = 0;
 
 // --- accounts
 struct AccountUid { u64 uid[2]; };
-struct AccountProfile {};
+struct AccountProfile { AccountUid uid; };
 struct AccountProfileBase { AccountUid uid; u64 lastEditTimestamp; char nickname[0x20]; };
 constexpr int ACC_USER_LIST_SIZE = 8;
 enum { AccountServiceType_Administrator };
 inline Result accountInitialize(int) { return 0; }
 inline void accountExit() {}
-inline Result accountListAllUsers(AccountUid* out, s32, s32* count) { out[0] = {{1, 2}}; *count = 1; return 0; }
-inline Result accountGetProfile(AccountProfile*, AccountUid) { return 0; }
-inline Result accountProfileGet(AccountProfile*, void*, AccountProfileBase* base) {
-    snprintf(base->nickname, sizeof(base->nickname), "%s", host::env("PLAYER").c_str());
+inline Result accountListAllUsers(AccountUid* out, s32 max, s32* count) {
+    *count = 0;
+    for (const auto& a : host::accounts())
+        if (*count < max) out[(*count)++] = {{a.id[0], a.id[1]}};
+    return 0;
+}
+inline Result accountGetProfile(AccountProfile* profile, AccountUid uid) { profile->uid = uid; return 0; }
+inline Result accountProfileGet(AccountProfile* profile, void*, AccountProfileBase* base) {
+    for (const auto& a : host::accounts())
+        if (a.id[0] == profile->uid.uid[0] && a.id[1] == profile->uid.uid[1])
+            snprintf(base->nickname, sizeof(base->nickname), "%s", a.name.c_str());
     return 0;
 }
 inline void accountProfileClose(AccountProfile*) {}
@@ -101,21 +132,22 @@ struct FsSaveDataAttribute { u64 application_id; AccountUid uid; u8 save_data_ty
 struct FsSaveDataCreationInfo { s64 save_data_size, journal_size; u64 available_size, owner_id; u8 save_data_space_id; };
 struct FsSaveDataMetaInfo {};
 enum { FsSaveDataType_Account, FsSaveDataSpaceId_User };
-inline Result fsCreateSaveDataFileSystem(const FsSaveDataAttribute*, const FsSaveDataCreationInfo*, const FsSaveDataMetaInfo*) {
-    return host::fs::create_directory(host::env("SLOT")) ? 0 : MAKERESULT(2, 2);
+inline Result fsCreateSaveDataFileSystem(const FsSaveDataAttribute* attr, const FsSaveDataCreationInfo*, const FsSaveDataMetaInfo*) {
+    return host::fs::create_directories(host::slot(attr->uid.uid)) ? 0 : MAKERESULT(2, 2);
 }
-inline Result fsdevMountSaveData(const char*, u64, AccountUid) {
-    if (!host::fs::exists(host::env("SLOT"))) return MAKERESULT(2, 1002);
+inline Result fsdevMountSaveData(const char*, u64, AccountUid uid) {
+    host::mounted = host::slot(uid.uid);
+    if (!host::fs::exists(host::mounted)) return MAKERESULT(2, 1002);
     host::fs::remove_all("save:");
-    host::fs::copy(host::env("SLOT"), "save:", host::fs::copy_options::recursive);
+    host::fs::copy(host::mounted, "save:", host::fs::copy_options::recursive);
     return 0;
 }
 inline int fsdevUnmountDevice(const char*) { host::fs::remove_all("save:"); return 0; }
 inline Result fsdevCommitDevice(const char*) {
     if (host::openFile()) return MAKERESULT(2, 6457);
     if (host::touched() * 0x4000 > std::stoull(host::env("JOURNAL"))) return MAKERESULT(2, 4301);
-    host::fs::remove_all(host::env("SLOT"));
-    host::fs::copy("save:", host::env("SLOT"), host::fs::copy_options::recursive);
+    host::fs::remove_all(host::mounted);
+    host::fs::copy("save:", host::mounted, host::fs::copy_options::recursive);
     // Power cut right after this commit.
     if (++host::commits == std::stoi(host::env("CUT_AFTER", "0"))) _exit(9);
     return 0;
