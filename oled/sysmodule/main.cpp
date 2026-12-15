@@ -31,7 +31,7 @@
 
 using namespace std;
 
-#define VERSION "0.1.1"
+#define VERSION "0.1.2"
 #define OWN_ID "4200534156454B50"
 #define HOME "sdmc:/switch/Savekeeper/"
 #define FOLDER HOME "sysmodule/"
@@ -990,7 +990,9 @@ static Step syncTitle(Round& r, const Profile& p, AccountUid uid, const string& 
         note(r.notes, key, who + "unbekannte Antwort - naechster Durchlauf");
         return Step::Stop;
     }
-    if (answer == "EQUAL" || answer == "STORED") {
+    // Diese Antworten bestaetigen, dass der Server genau diesen Stand von der OLED kennt. Erst mit der Pruefdatei
+    // uebernimmt die App einen neueren Switch-2-Stand. Ein Paket eines alten Servers zaehlt nicht.
+    if (answer == "EQUAL" || answer == "STORED" || reply.body == "BEHIND") {
         FILE* file = fopen(marker.c_str(), "wb");
         bool ok = file && fwrite(first.digest, 1, 32, file) == 32;
         if (file) ok = fclose(file) == 0 && ok;

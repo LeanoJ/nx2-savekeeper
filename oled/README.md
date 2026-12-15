@@ -114,7 +114,7 @@ Alle Dateien des Dienstes liegen in `sdmc:/switch/Savekeeper/sysmodule/`.
 | `upload.tmp` | Zwischenspeicher während eines Uploads. Er wird danach gelöscht. |
 | `.running`, `.crashes` | Absturzsicherung |
 
-Nach `gleich wie auf der Switch 2` und `hochgeladen` aktualisiert der Dienst außerdem die Prüfdatei der App neben der NRO. So erkennt Savekeeper OLED den hochgeladenen Stand als bekannt.
+Nach `gleich wie auf der Switch 2`, `hochgeladen` und `Switch 2 ist neuer` aktualisiert der Dienst außerdem die Prüfdatei der App neben der NRO. So erkennt Savekeeper OLED den Stand als dem Server bekannt und übernimmt einen neueren Switch-2-Stand, auch wenn der letzte OLED-Stand per uNSS auf den Server kam.
 
 | Meldung im Protokoll | Bedeutung |
 | --- | --- |

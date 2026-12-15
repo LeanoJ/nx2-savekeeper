@@ -254,7 +254,10 @@ def test_a_newer_switch_2_save_is_never_written(setup):
 
     log = oled.run(100)
     assert said(log, "Anna", "Switch 2 ist neuer - OLED unveraendert") == 1
-    assert oled.files(ANNA) == ANNA_FILES and not oled.marker(ANNA, USER).exists()
+    assert oled.files(ANNA) == ANNA_FILES
+    # The server confirmed this OLED state. The check file tells the app so, also when the last OLED copy
+    # reached the server through uNSS and the app never ran for this game.
+    assert oled.marker(ANNA, USER).read_bytes() == hashlib.sha256(packet(ANNA_FILES)).digest()
     assert s.state("Anna") == "switch" and s.versions("Anna") == 1
     # Nothing changed on the OLED, so the next start only reads the checksum and says nothing more.
     log = oled.run(100)
