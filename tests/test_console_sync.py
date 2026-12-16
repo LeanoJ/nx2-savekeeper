@@ -137,6 +137,47 @@ def test_a_game_only_on_the_oled_stands_on_the_shelf(client, tmp_path, monkeypat
     assert all(i["on_switch"] is False for i in items)
 
 
+def test_an_oled_upload_looks_up_its_game(client, tmp_path, monkeypatch):
+    """A new OLED game gets its name and picture right away, not only after the next Switch 2 backup."""
+    from savekeeper import titledb
+    from savekeeper.web import server
+
+    cfg, http = client
+    db = tmp_path / "source.json"
+    db.write_text(json.dumps({"1": {"id": LFS, "name": "Example Platformer", "iconUrl": "https://img.example/p.png"}}))
+    cfg.title_db_url = db.as_uri()
+    monkeypatch.setattr(titledb, "_icon", lambda url, timeout: (b"\x89PNG icon", ".png"))
+    runs = []
+    real = server.lookup
+    monkeypatch.setattr(server, "lookup", lambda *a, **k: runs.append(1) or real(*a, **k))
+
+    def upload(title, data):
+        url = f"/users/Anna/saves/{title}/revisions"
+        http("POST", url + "/" + http("POST", url).decode(), archive({"saves/file": data}))
+
+    def settled():
+        for _ in range(100):
+            if not any(j["kind"] == "lookup" and j["state"] == "running" for j in json.loads(http("GET", "/api/status"))["jobs"]):
+                return
+            time.sleep(0.05)
+        pytest.fail("the lookup didn't finish")
+
+    upload(TITLE, b"one")  # the lookup is off
+    settled()
+    assert runs == []
+    http("POST", "/api/prefs", b'{"title_lookup":true}')
+    upload(TITLE, b"two")
+    settled()
+    with Store(cfg.data_dir) as store:
+        assert store.found_name(TITLE) == "Example Platformer" and store.artwork(TITLE) is not None
+    assert len(runs) == 1
+    upload(TITLE, b"three")  # nothing left to look up
+    upload("0100000000010000", b"unknown")  # not in the database: tried once
+    upload("0100000000010000", b"unknown again")
+    settled()
+    assert len(runs) == 2
+
+
 def test_both_consoles_of_a_linked_game(client, console):
     """A game on both consoles: the Switch 2 backup and the OLED copy, with how they stand."""
     from conftest import make_config, start_server

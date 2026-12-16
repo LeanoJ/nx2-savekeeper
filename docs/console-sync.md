@@ -65,7 +65,7 @@ Die folgenden Schritte verwenden die deutschen Bezeichnungen. Unter **Settings �
 
 Jede Karte im Regal zeigt mit **Switch 2** und **OLED**, von welcher Konsole es Sicherungen gibt. Ein Klick auf das Spiel öffnet oben den Block mit den Konsolen: für die Switch 2 die letzte Sicherung, für jedes OLED-Profil den letzten Stand mit Uhrzeit, Herkunft (Savekeeper OLED, uNSS, JKSV-Import) und wie er zur Switch 2 steht. Die Reiter **OLED · Name** listen die OLED-Stände zum Herunterladen.
 
-Spiele, die nur auf der OLED installiert sind, sichert der [Savekeeper-Dienst](../oled/README.md#hintergrunddienst) ab 0.1.4. Sie stehen mit Bild im Regal. Im **Konsolenabgleich** heißen sie **Nur auf der OLED · gesichert** und brauchen keinen Switch-2-Speicherplatz. Der Hinweis auf einen fehlenden Speicherplatz bleibt Spielen vorbehalten, die die Switch 2 hat, aber noch nicht für dieses Profil.
+Spiele, die nur auf der OLED installiert sind, sichert der [Savekeeper-Dienst](../oled/README.md#hintergrunddienst) ab 0.1.4. Sie stehen mit Bild im Regal. Ist die Namenssuche eingeschaltet, holt der Server Name und Bild gleich nach dem ersten Upload, ohne auf die nächste Switch-2-Sicherung zu warten. Im **Konsolenabgleich** heißen sie **Nur auf der OLED · gesichert** und brauchen keinen Switch-2-Speicherplatz. Der Hinweis auf einen fehlenden Speicherplatz bleibt Spielen vorbehalten, die die Switch 2 hat, aber noch nicht für dieses Profil.
 
 ## Automatik im Alltag
 
