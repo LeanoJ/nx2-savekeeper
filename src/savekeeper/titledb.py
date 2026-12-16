@@ -197,10 +197,10 @@ def _icon(url: str, timeout: float) -> tuple[bytes, str] | None:
 def wanted(store: Store) -> tuple[set[str], set[str]]:
     """The titles that could use a name, and those that have no picture at all."""
     title_ids = {row.title_id for row in store.sets() if row.title_id}
-    # OLED uploads can precede the first Switch 2 backup. Only shelf games need artwork.
+    # Games only on the OLED stand on the shelf as well, so they need a name and a picture too.
     oled = {row[0] for row in store.db.execute("SELECT DISTINCT title FROM oled_versions")}
     names = {t for t in title_ids | oled if store.found_name(t) is None or better(SOURCE, store.title_source(t))}
-    pictures = {t for t in title_ids if store.artwork(t) is None}
+    pictures = {t for t in title_ids | oled if store.artwork(t) is None}
     return names, pictures
 
 

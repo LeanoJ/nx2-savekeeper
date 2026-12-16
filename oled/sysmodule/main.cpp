@@ -31,7 +31,7 @@
 
 using namespace std;
 
-#define VERSION "0.1.3"
+#define VERSION "0.1.4"
 #define OWN_ID "4200534156454B50"
 #define HOME "sdmc:/switch/Savekeeper/"
 #define FOLDER HOME "sysmodule/"
@@ -591,7 +591,7 @@ static Reply request(const Config& c, const char* method, const string& path, FI
                   (c.port == 80 ? "" : ":" + to_string(c.port)) +
                   "\r\nUser-Agent: savekeeper-sysmodule/" VERSION
                   "\r\nX-Savekeeper: keeper-v1\r\nX-Savekeeper-Mode: upload-only"
-                  "\r\nX-Savekeeper-Features: first-copy\r\nConnection: close\r\n";
+                  "\r\nX-Savekeeper-Features: first-copy backup\r\nConnection: close\r\n";
     if (!c.password.empty()) head += "Authorization: Basic " + base64("oled:" + c.password) + "\r\n";
     if (body) head += "Content-Type: application/octet-stream\r\nContent-Length: " + to_string(size) + "\r\n";
     head += "\r\n";
@@ -905,8 +905,35 @@ struct Round {
     int checked = 0, uploaded = 0;
 };
 
+// Die Kontospielstaende dieses Profils auf der OLED. So kommen auch Spiele auf den Server, die es nur hier gibt.
+static vector<string> ownTitles(AccountUid uid, string& why) {
+    vector<string> titles;
+    FsSaveDataInfoReader reader;
+    Result rc = fsOpenSaveDataInfoReader(&reader, FsSaveDataSpaceId_User);
+    if (R_FAILED(rc)) {
+        why = resultText(rc);
+        return titles;
+    }
+    FsSaveDataInfo info[16];
+    s64 n = 0;
+    while (R_SUCCEEDED(rc = fsSaveDataInfoReaderRead(&reader, info, 16, &n)) && n > 0)
+        for (s64 i = 0; i < n; i++)
+            if (info[i].save_data_type == FsSaveDataType_Account && info[i].application_id &&
+                info[i].uid.uid[0] == uid.uid[0] && info[i].uid.uid[1] == uid.uid[1]) {
+                char id[17];
+                snprintf(id, sizeof(id), "%016llx", (unsigned long long)info[i].application_id);
+                titles.push_back(id);
+            }
+    fsSaveDataInfoReaderClose(&reader);
+    if (R_FAILED(rc)) why = resultText(rc);
+    sort(titles.begin(), titles.end());
+    titles.erase(unique(titles.begin(), titles.end()), titles.end());
+    return titles;
+}
+
+// onlyHere: ein Spiel, das die Switch 2 fuer dieses Profil nicht hat. Es wird nur gesichert.
 static Step syncTitle(Round& r, const Profile& p, AccountUid uid, const string& oledId, const string& route,
-                      const string& title) {
+                      const string& title, bool onlyHere) {
     const string key = oledId + " " + p.uid + " " + title;
     const string who = p.name + " " + title + ": ";
     // Dieselbe Datei wie in der App. Sie sagt der App, welchen Stand der Server zuletzt von hier kennt.
@@ -980,7 +1007,7 @@ static Step syncTitle(Round& r, const Profile& p, AccountUid uid, const string& 
         text = "gleich wie auf der Switch 2 - synchronisiert";
     } else if (reply.body == "STORED") {
         answer = reply.body;
-        text = "hochgeladen, Switch 2 ausstehend";
+        text = onlyHere ? "nur auf der OLED - gesichert" : "hochgeladen, Switch 2 ausstehend";
     } else if (reply.body == "BEHIND") {
         answer = reply.body;
         text = "Switch 2 ist neuer - OLED unveraendert. Zum Uebernehmen Savekeeper OLED starten";
@@ -1033,6 +1060,7 @@ static Outcome runRound(const Config& config, Notes& notes, const char* why) {
             logLine(p.name + ": Spieleliste nicht abrufbar - " + (list.truncated ? "Antwort unvollstaendig" : explain(list)));
             return Outcome::Retry;
         }
+        vector<string> offered;
         for (size_t start = 0; start < list.body.size();) {
             size_t end = list.body.find('\n', start);
             if (end == string::npos) end = list.body.size();
@@ -1045,7 +1073,17 @@ static Outcome runRound(const Config& config, Notes& notes, const char* why) {
                 logLine(p.name + ": ungueltige Spieleliste vom Server");
                 return Outcome::Retry;
             }
-            Step step = syncTitle(r, p, uid, oledId, route, title);
+            offered.push_back(title);
+        }
+        vector<pair<string, bool>> titles;
+        for (const string& title : offered) titles.push_back({title, false});
+        string why;
+        for (const string& title : ownTitles(uid, why))
+            if (find(offered.begin(), offered.end(), title) == offered.end()) titles.push_back({title, true});
+        if (!why.empty()) note(notes, "liste " + p.name, p.name + ": eigene Spielstaende nicht lesbar (" + why + ")");
+        else notes["liste " + p.name] = "";
+        for (const auto& [title, onlyHere] : titles) {
+            Step step = syncTitle(r, p, uid, oledId, route, title, onlyHere);
             if (step == Step::Interrupted) {
                 logLine("Anwendung gestartet - Durchlauf abgebrochen, geht nach dem Beenden weiter");
                 return Outcome::Interrupted;

@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from typing import Any, Callable
 
-from savekeeper import __version__
+from savekeeper import __version__, bridge, unss
 from savekeeper.web import unss_api
 from savekeeper.backup import backup
 from savekeeper.config import Config
@@ -172,6 +172,27 @@ def set_json(store: Store, row: SetRow) -> dict:
     }
 
 
+def _oled(store: Store, on_switch: set[str]) -> dict[str, list[dict]]:
+    """For each title: every OLED profile's last copy, where it came from and how it stands against the Switch 2."""
+    result: dict[str, list[dict]] = {}
+    rows = store.db.execute(
+        "SELECT player,title,COUNT(*),MAX(seq) FROM oled_versions GROUP BY player,title ORDER BY player"
+    ).fetchall()
+    for player, title, count, seq in rows:
+        last, at, source = store.db.execute(
+            "SELECT id,captured,source FROM oled_versions WHERE seq=?", (seq,)
+        ).fetchone()
+        try:
+            state = bridge.compare(store, (player, title)).state
+        except LookupError:
+            # No linked Switch 2 slot: the Switch 2 doesn't have the game, or not yet for this profile.
+            state = "waiting" if title in on_switch else "only"
+        result.setdefault(title, []).append(
+            {"player": player, "at": at, "source": source, "versions": count, "state": state, "id": last}
+        )
+    return result
+
+
 def games_json(store: Store) -> dict:
     names = store.titles()
     settings = store.title_settings()
@@ -207,6 +228,20 @@ def games_json(store: Store) -> dict:
             },
         )
         game["sets"].append(entry)
+    oled = _oled(store, set(games))
+    for title_id in oled.keys() - games.keys():
+        # A game only the OLED has. It stands on the shelf like the others.
+        own = settings.get(title_id, {})
+        games[title_id] = {
+            "title_id": title_id,
+            "name": names.get(title_id) or store.title_name(title_id),
+            "found_name": store.found_name(title_id),
+            "custom_name": bool(own.get("name")),
+            "hidden": bool(own.get("hidden")),
+            "pinned": 0,
+            "sets": [],
+            "warnings": open_warnings.get(title_id, 0),
+        }
     activity = _activity(store)
     for title_id, game in games.items():
         game["activity"] = activity.get(title_id, [])
@@ -219,11 +254,17 @@ def games_json(store: Store) -> dict:
             if path := store.artwork_file(kind, title_id):
                 game["art"][kind] = f"/api/artwork/{title_id}?kind={kind}&v={int(path.stat().st_mtime)}"
         latest = [s["latest"] for s in game["sets"] if s["latest"]]
-        game["last_change"] = max((v["captured_at"] for v in latest), default=None)
-        game["versions"] = sum(s["versions"] for s in game["sets"])
+        copies = oled.get(title_id, [])
+        game["oled"] = copies
+        game["switch_at"] = max((v["captured_at"] for v in latest), default=None)
+        game["last_change"] = max([game["switch_at"] or ""] + [c["at"] for c in copies], key=_stamp) or None
+        game["versions"] = sum(s["versions"] for s in game["sets"]) + sum(c["versions"] for c in copies)
         game["bytes"] = sum(v["bytes"] for v in latest)
-        game["host_only"] = all(s["kind"] == "donor-saves" for s in game["sets"])
-        game["empty"] = not latest
+        if not game["sets"]:
+            newest = max(copies, key=lambda c: _stamp(c["at"]))
+            game["bytes"] = sum(r.size for r in unss.scope(unss.revision_files(store, newest["id"]), "saves/").values())
+        game["host_only"] = bool(game["sets"]) and all(s["kind"] == "donor-saves" for s in game["sets"])
+        game["empty"] = not latest and not copies
         game["sets"].sort(key=lambda s: (not s["own"], s["latest"] is None, s["kind"]))
     ordered = sorted(
         games.values(),

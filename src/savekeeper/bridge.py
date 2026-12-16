@@ -163,6 +163,7 @@ def overview(store: Store) -> list[dict]:
     result = []
     profiles = dict(store.db.execute("SELECT player,uid FROM sync_profiles"))
     excluded = set(store.db.execute("SELECT player,title FROM sync_exclusions").fetchall())
+    on_switch = {s.title_id for s in store.sets() if s.title_id}
     for who in store.db.execute(
         "SELECT DISTINCT player,title FROM oled_versions ORDER BY player,title"
     ).fetchall():
@@ -179,6 +180,7 @@ def overview(store: Store) -> list[dict]:
             "name": store.title_name(who[1]),
             "custom_name": store.custom_name(who[1]),
             "history": [{"id": k, "at": t, "source": s, "digest": d} for k, t, s, d in history],
+            "on_switch": who[1] in on_switch,
         }
         try:
             c = compare(store, who)

@@ -76,6 +76,7 @@ Der Savekeeper-Dienst ist ein Atmosphère-Sysmodul (Programm-ID `4200534156454B5
 - Solange ein Spiel läuft, fasst er keinen Spielstand an. Das gilt auch für ein im HOME-Menü angehaltenes Spiel und für das Album mit Homebrew wie JKSV oder Savekeeper OLED. Startet ein Spiel mitten im Durchlauf, bricht er ab und macht nach dem Schließen weiter.
 - Zur Switch 2 kommt ein hochgeladener Stand wie bisher: mit **Automatik aktivieren** für den Slot und dem TTX-Transferbildschirm oder manuell mit **Zur Switch 2**.
 - Ab 0.1.3 lädt er auch den ersten OLED-Stand eines Spiels hoch, das die Person auf der Switch 2 noch nicht hat. Die Voraussetzungen stehen unter [Neues Spiel für ein Profil](#erster-start-und-folgesynchronisation).
+- Ab 0.1.4 sichert er auch Spiele, die es nur auf der OLED gibt. Er liest dafür selbst, welche Kontospielstände die eingetragenen Profile auf der OLED haben. Der Server bewahrt sie als OLED-Versionen auf und schickt nie etwas zurück. Im Protokoll steht `nur auf der OLED - gesichert`. Das Spiel steht mit Bild im Regal, mit der Kennzeichnung **OLED**. Ein Klick zeigt unter den Konsolen, wann jede Konsole es zuletzt gesichert hat. Unter dem Reiter **OLED · Name** kannst du jeden Stand als ZIP herunterladen. Dafür braucht der Server Savekeeper ab dieser Version.
 
 ### Voraussetzungen
 

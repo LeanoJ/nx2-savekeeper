@@ -2,7 +2,7 @@
 
 [Savekeeper OLED](oled/README.md) can populate an empty account save from a matching Switch 2 backup when you launch the app. No prior JKSV export or uNSS push is needed.
 
-An optional Atmosphère background service on the OLED uploads changed account saves of the configured profiles after each game ([German guide](oled/README.md#hintergrunddienst)). It mounts saves read-only, never writes one, and leaves saves alone while a game runs. The OLED app and the service handle any number of profiles in one run and can upload the first OLED save of a game that a profile has not played on the Switch 2 yet, so the profile sync can create its default slot without uNSS.
+An optional Atmosphère background service on the OLED uploads changed account saves of the configured profiles after each game ([German guide](oled/README.md#hintergrunddienst)). It mounts saves read-only, never writes one, and leaves saves alone while a game runs. The OLED app and the service handle any number of profiles in one run and can upload the first OLED save of a game that a profile has not played on the Switch 2 yet, so the profile sync can create its default slot without uNSS. From service 0.1.4 it also backs up games that are only installed on the OLED. They stand on the shelf with their picture. Each card shows which console has backups, and the game's page lists the last backup per console and OLED profile.
 
 Versioned backups of the game saves that [nx2-flow](https://github.com/Olmectron/nx2-flow) keeps on a Switch 2's SD card.
 

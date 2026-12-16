@@ -7,6 +7,9 @@ With ``X-Savekeeper-Features: first-copy`` the list also names, as ``<title> fir
 has in its default LayeredFS slot, but not yet for this account. The OLED may send its save for them. The
 server keeps it as an OLED version, like a uNSS push, and the opt-in profile sync creates the Switch 2
 folder from it. Nothing ever comes back for these games.
+
+With ``X-Savekeeper-Features: backup`` a client may also send the save of any other game, one the Switch 2
+doesn't have for this account, without the server listing it: the OLED's own games. It is kept the same way.
 """
 
 from __future__ import annotations
@@ -131,8 +134,8 @@ def keep(store, who, local):
         unss.ingest(store, who, unss.issue(store, who), data, keeper=True)
 
 
-def first_copy(store, who, body):
-    """The OLED save of a game this account has not played on the Switch 2 yet."""
+def backup_copy(store, who, body):
+    """The OLED save of a game without a Switch 2 slot for this account. Kept, never answered with data."""
     if body == b"EMPTY":
         raise LookupError("Nothing on the Switch 2 for this account yet")
     local = unpack(body)
@@ -212,7 +215,8 @@ def handle(handler, match):
     mode = handler.headers.get("X-Savekeeper-Mode")
     if mode not in MODES:
         raise ValueError("Unknown keeper mode")
-    first = "first-copy" in handler.headers.get("X-Savekeeper-Features", "").split()
+    features = handler.headers.get("X-Savekeeper-Features", "").split()
+    first = "first-copy" in features
     if title is None and handler.command == "GET":
         with handler._store() as store:
             lines = [t for t, _ in slots(store, who[0], uid)]
@@ -225,8 +229,8 @@ def handle(handler, match):
             slot = dict(slots(store, who[0], uid)).get(title)
             if slot:
                 result = exchange(store, who, slot, body, upload_only=MODES[mode])
-            elif first and title in first_titles(store, who[0], uid):
-                result = first_copy(store, who, body)
+            elif "backup" in features or (first and title in first_titles(store, who[0], uid)):
+                result = backup_copy(store, who, body)
             else:
                 raise LookupError("No matching account slot")
     else:
