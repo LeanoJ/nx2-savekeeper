@@ -42,7 +42,7 @@ from savekeeper.restore import (
 )
 from savekeeper.retention import why_kept
 from savekeeper.store import ARTWORK_KINDS, IMAGE_TYPES, SetRow, Store, Version, iso, now_utc, safe_name
-from savekeeper.titledb import STATE_KEY, TitleDbError, lookup
+from savekeeper.titledb import STATE_KEY, TitleDbError, lookup, wanted
 
 log = logging.getLogger(__name__)
 
@@ -484,6 +484,9 @@ class Server(ThreadingHTTPServer):
         self.cfg = cfg
         self.daemon = daemon
         self.jobs = Jobs()
+        # Games already looked up after an OLED upload. One the database doesn't know is tried once, not on every upload.
+        self.looked_up: set[str] = set()
+        self.looking_up = threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -614,6 +617,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path.startswith(("/users/", "/api/console-sync")):
                 unss_api.handle(self, urllib.parse.urlparse(self.path))
+                self._look_up_new_games()
             elif path == "/api/sync-closed" and cfg.unss_enabled:
                 body = self._json_body()
                 if self.headers.get("X-Savekeeper") != "sync" or not isinstance(body, dict) or body.get("closed") is not True:
@@ -704,6 +708,22 @@ class Handler(BaseHTTPRequestHandler):
             "new_versions": [{"title": r.title, "kind": r.kind, "label": r.label} for r in outcome.report.new_versions],
             "warnings": [w.message for w in outcome.warnings],
         }
+
+    def _look_up_new_games(self) -> None:
+        """After an OLED upload: names and pictures for games that have none yet. A game only on the OLED
+        would otherwise wait for the next Switch 2 backup, which runs the lookup too."""
+        try:
+            with self._store() as store:
+                if not store.prefs().get("title_lookup"):
+                    return
+                names, pictures = wanted(store)
+            with self.server.looking_up:
+                new = (names | pictures) - self.server.looked_up
+                self.server.looked_up |= new
+            if new:
+                self.server.jobs.start("lookup", self._run_lookup, title="Look up names")
+        except Exception:  # the upload has been answered; this must not turn it into an error
+            log.exception("looking up new games failed")
 
     def _run_lookup(self) -> dict:
         with Store(self.server.cfg.data_dir) as store:
