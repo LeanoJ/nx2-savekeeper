@@ -1,5 +1,7 @@
 # Savekeeper OLED
 
+[English setup guide](README.en.md)
+
 Starte die App in der emuMMC über das Album, wenn alle Spiele geschlossen sind. Sie gleicht die installierten Spiele aller eingetragenen Profile nacheinander ab und zeigt je Profil pro Titel die ID und das Ergebnis. Mit **+** beendest du die App. Sie läuft nur während des Aufrufs. Die Installation eines Spiels löst keinen Hintergrunddienst aus.
 
 Optional lädt der [Savekeeper-Dienst](#hintergrunddienst) geänderte Spielstände nach jedem Spiel automatisch hoch. Er schreibt nie einen Spielstand auf die OLED. Einen neueren Switch-2-Stand übernimmst du weiterhin mit der App.

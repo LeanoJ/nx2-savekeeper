@@ -1,34 +1,48 @@
 # nx2-savekeeper
 
-[Savekeeper OLED](oled/README.md) can populate an empty account save from a matching Switch 2 backup when you launch the app. No prior JKSV export or uNSS push is needed.
+**Back up your Switch 2 saves at home and pick up where you left off on your Switch OLED.**
 
-An optional Atmosphère background service on the OLED uploads changed account saves of the configured profiles after each game ([German guide](oled/README.md#hintergrunddienst)). It mounts saves read-only, never writes one, and leaves saves alone while a game runs. The OLED app and the service handle any number of profiles in one run and can upload the first OLED save of a game that a profile has not played on the Switch 2 yet, so the profile sync can create its default slot without uNSS. From service 0.1.4 it also backs up games that are only installed on the OLED. They stand on the shelf with their picture. Each card shows which console has backups, and the game's page lists the last backup per console and OLED profile.
+I built this for my wife. She wanted to play on whichever console was handy, and without cloud saves it was frustrating to find her latest progress on the other one.
 
-Versioned backups of the game saves that [nx2-flow](https://github.com/Olmectron/nx2-flow) keeps on a Switch 2's SD card.
+nx2-savekeeper runs on your own network with Docker Compose or Unraid. It keeps a history of the saves [nx2-flow](https://github.com/Olmectron/nx2-flow) stores on the Switch 2 SD card. You can use it with just a Switch 2 or add a homebrew-enabled OLED to sync compatible games across consoles.
 
-A small Docker container, made for Unraid and just as happy with Docker Compose, watches for the console on your network. Whenever the console's FTP server or nx2-flow's Transfer screen can be reached, it backs up every save folder. If a folder's contents changed since the last backup, the new state is kept as a version.
+[Docker quick start](#quick-start-with-docker-compose) · [Unraid](#unraid) · [Console sync](#console-sync) · [Savekeeper OLED](oled/README.en.md)
 
-- **Each file is stored once**, however many versions use it, so frequent backups cost little space.
-- **Versions are thinned out in tiers** that you set: every version for a week, then one a day, one a week and one a month.
-- **A web interface** shows your games with their covers, in English or German. You can download, restore or copy any version from there, pin the ones that matter, rename and hide games, and install it on your phone like an app.
-- **Zip copies to a second place**, if you like: once a day, the newest save of every game in one zip file, into a folder of your choice.
-- **Warnings** tell you when a game seems to have started over, for example after you switch from the game loader to LayeredFS.
-- **Notifications** go to Home Assistant, ntfy, Discord, Gotify or any webhook.
+![Savekeeper web interface showing six example games, backup activity and console labels](docs/shelf.png)
 
-By default, backups only read the console. Restore and copy require confirmation.
+*Demo data. The labels show which consoles have backups. Open a game to check when each profile last backed up.*
 
-## Optional OLED ↔ Switch 2 sync
+## What you can do
 
-Set `UNSS_ENABLED=true` to accept [uNSS](https://github.com/prodeveloper0/uNSS) pushes on the web port and import JKSV ZIPs. **Console sync** links a distinct OLED nickname and title ID to an existing Switch 2 user and slot. Different initial copies and conflicts require a choice.
+- **Recover an earlier save.** Browse versions, preview a restore or pin a save before a tricky boss fight.
+- **Switch consoles.** Link each player's OLED profile to their Switch 2 user. If both copies changed, you choose which one to keep.
+- **Keep backups small.** Identical files share storage. Choose how many daily, weekly and monthly versions to keep for Switch 2.
+- **Spot lost progress.** Get a warning if a save shrinks sharply or a game starts saving in a different folder.
+- **Keep another copy.** Export ZIPs on a schedule and send notifications to Home Assistant, ntfy, Discord, Gotify or a webhook.
 
-**Profile sync (0.4.0)** is optional. In Console sync choose the OLED player and verify the Switch 2 user ID against known LayeredFS games. This enables matching links and prepares missing default slots for recognized games from the latest OLED backup. A background FTP backup can initialize a new game directory. Keep games closed until verification finishes. For existing titles use the NX2 Flow Transfer screen (TTX) or confirm **Sync now** once for all enabled games over FTP. Pause all profiles or exclude individual games in the same panel. Each side is compared with the last equal backup. See the [German setup and recovery guide](docs/console-sync.md) and [client template](examples/uNSS/config.ini).
+Switch 2 backups are read-only by default. They cover files on the SD card. Saves stored only in Switch 2 system memory are out of reach. Restore and copy require confirmation. Enabling console sync can also allow writes as described below.
 
-**Enable auto** can also be used independently per slot after the two backups match. During a TTX backup it can write an OLED change to the Switch 2, or approve a Switch 2 change for one OLED pull within 10 minutes. Push from the OLED before using Pull. The client restores all approved titles for that profile. A download is only confirmed by matching backup contents. Changes to existing slots over FTP require confirmation. OLED revisions are retained indefinitely. Before downgrading, keep a separate complete copy of the data directory because older versions cannot see references from OLED backups.
+## Console sync
+
+After setup, close the game on both consoles before switching. Check the latest backup time before you resume.
+
+| Where you played | How to continue on the other console |
+|---|---|
+| Switch 2 → OLED | Enable nx2-flow FTP or open its Transfer screen and wait for a successful backup. Launch **Savekeeper OLED** to apply the newer save. The OLED background service only uploads. |
+| OLED → Switch 2 | Let the optional Atmosphère service upload after you close the game, or open **Savekeeper OLED**. For an existing linked slot with auto sync enabled, open the nx2-flow Transfer screen and wait for a TTX backup. Over FTP, confirm **Sync now**. |
+
+An enabled profile can also create a missing default slot during an FTP backup. Keep the game closed until verification finishes. A first-time mismatch or conflicting changes need your input.
+
+| Setup and recovery | English | Deutsch |
+|---|---|---|
+| Server, profiles and conflicts | [Console sync](docs/console-sync.en.md) | [Konsolenabgleich](docs/console-sync.md) |
+| OLED app and optional service | [Savekeeper OLED](oled/README.en.md) | [Savekeeper OLED](oled/README.md) |
 
 > nx2-savekeeper is an independent project. It is not affiliated with nx2-flow, its authors or Nintendo.
 
 ## Contents
 
+- [Console sync](#console-sync)
 - [What it backs up](#what-it-backs-up)
 - [How it works](#how-it-works)
 - [Quick start with Docker Compose](#quick-start-with-docker-compose)
@@ -59,7 +73,7 @@ Set `UNSS_ENABLED=true` to accept [uNSS](https://github.com/prodeveloper0/uNSS) 
 
 Game names are found automatically, from nx2-flow's logs and the packages in `/nx2-flow/games`. The covers and icons nx2-flow keeps in `/nx2-flow/covers` and `/nx2-flow/cache` are fetched for the web interface. Games nx2-flow doesn't name can be [looked up online](#names), and you can give any game a name of your own.
 
-The saves of games installed on the console itself live in the console's system memory, not on the SD card. They are out of reach for this tool.
+On Switch 2, nx2-flow cannot read saves stored only in system memory. The OLED app handles OLED account saves separately.
 
 ## How it works
 
@@ -347,7 +361,7 @@ savekeeper --host 192.168.1.50 --data-dir ./data run
 
 ## Limitations
 
-- **Saves of installed games** are kept in the console's system memory and can't be reached over the network.
+- **Switch 2 saves in system memory** cannot be read through nx2-flow. The OLED app accesses OLED account saves separately.
 - **Plain FTP listings** give file times only to the minute. If the console's FTP server doesn't offer `MLSD`, a save rewritten within the same minute at the same size would look unchanged. So over plain FTP, files smaller than `ALWAYS_FETCH_BELOW_MB` are fetched on every backup and compared by checksum. That is cheap for typical saves.
 - **The Transfer screen serves one connection at a time.** Each check holds it for a moment, and a backup holds it for a few seconds. If a transfer from your computer fails to connect right then, try again. When FTP is on as well, `auto` uses FTP and leaves the Transfer screen alone.
 - **Saves written during a backup:** if a game writes its save while a backup is reading it, that version may mix old and new files. The next backup catches up. Backing up from the nx2-flow menu avoids this.
